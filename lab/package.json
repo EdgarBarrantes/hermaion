@@ -1,0 +1,5 @@
+{
+  "name": "hermes-lab",
+  "private": true,
+  "main": "test.mjs"
+}
