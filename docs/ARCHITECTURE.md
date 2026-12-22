@@ -173,8 +173,16 @@ All under `/api`, JSON in and out, errors as `{ "error": "text" }` with a 4xx/5x
 
 Intruder template: positions are marked with `§` pairs (UTF-8 `C2 A7`), as in
 `user=§name§&pass=§pw§`. Modes: sniper (one set, each position in turn), battering ram (one set,
-same payload in all positions), pitchfork (set i for position i, in step), cluster bomb (every
-combination).
+same payload in all positions), pitchfork (set i for position i, in step, stops at the shortest
+set), cluster bomb (every combination, last set varies fastest). Sniper and battering ram take
+exactly one payload set; the other two take one per position. Payloads go in raw (no encoding).
+`n` is the order requests were planned in, and results are delivered in that order.
+
+"Update Content-Length" replaces the value of the first `Content-Length` header, adds one when
+there is a body (or the method is POST/PUT/PATCH) and none exists, and never touches a request
+that has `Transfer-Encoding`. Nothing else in the request changes.
+
+Attacks store at most 1 MB of each response body.
 
 ## Events
 
