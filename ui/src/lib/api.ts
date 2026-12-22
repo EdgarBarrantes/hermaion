@@ -1,0 +1,87 @@
+// Typed client for the REST routes. Same origin, relative URLs.
+import type { Attack, AttackMode, AttackResult, Flow, FlowDetail, FlowQuery, InterceptState, RepeaterTab, ReplaceRule, Scope, Settings, SitemapHost, Status, Target, WsMessage } from './types';
+
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (method !== 'GET') headers['X-Hermes'] = '1';
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  let res: Response;
+  try {
+    res = await fetch('/api' + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal });
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    throw new ApiError('Cannot reach Hermes. Check that it is still running.', 0);
+  }
+  const text = await res.text();
+  let data: unknown = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    if (res.ok) throw new ApiError('Hermes sent a reply that is not JSON.', res.status);
+  }
+  if (!res.ok) throw new ApiError((data as { error?: string } | null)?.error ?? `Request failed (${res.status}).`, res.status);
+  return data as T;
+}
+
+function query(params: Record<string, unknown>): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== '' && v !== false) q.set(k, v === true ? '1' : String(v));
+  }
+  const s = q.toString();
+  return s ? '?' + s : '';
+}
+
+export type AttackSpec = {
+  name: string;
+  target: Target;
+  template_b64: string;
+  mode: AttackMode;
+  payload_sets: string[][];
+  concurrency: number;
+  delay_ms: number;
+  update_content_length: boolean;
+};
+
+export const api = {
+  status: () => call<Status>('GET', '/status'),
+  flows: (p: FlowQuery & { limit?: number; before_id?: number; after_id?: number }, signal?: AbortSignal) =>
+    call<{ flows: Flow[]; total: number }>('GET', '/flows' + query(p), undefined, signal),
+  flow: (id: number, signal?: AbortSignal) => call<FlowDetail>('GET', `/flows/${id}`, undefined, signal),
+  annotate: (id: number, patch: { comment?: string; highlight?: string | null }) => call<Flow>('PATCH', `/flows/${id}`, patch),
+  // The contract allows a body or a query. Both are sent so a selective delete can never
+  // be read as "delete everything" by a server that looks at only one of them.
+  deleteFlows: (ids?: number[]) =>
+    call<{ deleted: number }>('DELETE', '/flows' + query({ ids: ids?.join(',') }), ids ? { ids } : undefined),
+  wsMessages: (id: number, after_id?: number, limit = 1000) =>
+    call<{ messages: WsMessage[] }>('GET', `/flows/${id}/ws` + query({ after_id, limit })),
+  sitemap: (scope_only: boolean) => call<{ hosts: SitemapHost[] }>('GET', '/sitemap' + query({ scope_only })),
+  intercept: () => call<InterceptState>('GET', '/intercept'),
+  setIntercept: (p: { enabled?: boolean; responses?: boolean; scope_only?: boolean }) => call<InterceptState>('PUT', '/intercept', p),
+  forward: (id: number, raw_b64?: string) => call<{ ok: boolean }>('POST', `/intercept/${id}/forward`, raw_b64 === undefined ? {} : { raw_b64 }),
+  drop: (id: number) => call<{ ok: boolean }>('POST', `/intercept/${id}/drop`, {}),
+  forwardAll: () => call<{ forwarded: number }>('POST', '/intercept/forward_all', {}),
+  scope: () => call<Scope>('GET', '/scope'),
+  setScope: (s: Scope) => call<Scope>('PUT', '/scope', s),
+  rules: () => call<ReplaceRule[]>('GET', '/rules'),
+  setRules: (r: ReplaceRule[]) => call<ReplaceRule[]>('PUT', '/rules', r),
+  send: (p: { target: Target; raw_b64: string; update_content_length: boolean; http2: boolean; timeout_ms?: number }, signal?: AbortSignal) =>
+    call<FlowDetail>('POST', '/send', { timeout_ms: 30000, source: 'repeater', ...p }, signal),
+  tabs: () => call<RepeaterTab[]>('GET', '/repeater/tabs'),
+  setTabs: (t: RepeaterTab[]) => call<RepeaterTab[]>('PUT', '/repeater/tabs', t),
+  attacks: () => call<Attack[]>('GET', '/intruder/attacks'),
+  startAttack: (s: AttackSpec) => call<Attack>('POST', '/intruder/attacks', s),
+  results: (id: number, after_n = 0, limit = 1000) =>
+    call<{ attack: Attack; results: AttackResult[] }>('GET', `/intruder/attacks/${id}/results` + query({ after_n, limit })),
+  attackAction: (id: number, action: 'pause' | 'resume' | 'stop') => call<Attack>('POST', `/intruder/attacks/${id}/${action}`, {}),
+  deleteAttack: (id: number) => call<{ ok: boolean }>('DELETE', `/intruder/attacks/${id}`),
+  launchBrowser: (url?: string) => call<{ ok: boolean; pid: number }>('POST', '/browser/launch', url ? { url } : {}),
+  settings: () => call<Settings>('GET', '/settings'),
+  setSettings: (s: Settings) => call<Settings>('PUT', '/settings', s),
+};

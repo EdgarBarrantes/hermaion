@@ -1,0 +1,172 @@
+// Mirrors docs/ARCHITECTURE.md. Change that file first if a shape has to change.
+export type Source = 'proxy' | 'repeater' | 'intruder' | 'mcp';
+export type Scheme = 'http' | 'https';
+export type Highlight = 'red' | 'orange' | 'yellow' | 'green' | 'blue' | 'purple';
+
+export type Flow = {
+  id: number;
+  ts: number;
+  source: Source;
+  method: string;
+  scheme: Scheme;
+  host: string;
+  port: number;
+  path: string;
+  http_version: '1.0' | '1.1' | '2';
+  status: number | null;
+  req_len: number;
+  resp_len: number | null;
+  mime: string | null;
+  duration_ms: number | null;
+  in_scope: boolean;
+  is_websocket: boolean;
+  edited: boolean;
+  error: string | null;
+  comment: string;
+  highlight: string | null;
+};
+
+export type Message = {
+  raw_b64: string;
+  head_len: number;
+  body_len: number;
+  truncated: boolean;
+  content_encoding: string | null;
+};
+
+export type FlowDetail = Flow & {
+  request: Message;
+  response: Message | null;
+  original_request: Message | null;
+  original_response: Message | null;
+  tls: { version: string; cipher: string; verified: boolean } | null;
+  remote_addr: string | null;
+};
+
+export type WsMessage = {
+  id: number;
+  flow_id: number;
+  ts: number;
+  dir: 'out' | 'in';
+  opcode: 'text' | 'binary' | 'ping' | 'pong' | 'close';
+  data_b64: string;
+  len: number;
+};
+
+export type InterceptItem = {
+  id: number;
+  flow_id: number;
+  kind: 'request' | 'response';
+  summary: Flow;
+  message: Message;
+};
+
+export type InterceptState = {
+  enabled: boolean;
+  responses: boolean;
+  scope_only?: boolean;
+  queue: InterceptItem[];
+};
+
+export type ScopeRule = {
+  enabled: boolean;
+  scheme: 'any' | Scheme;
+  host: string;
+  port: number | null;
+  path_prefix: string;
+};
+export type Scope = { include: ScopeRule[]; exclude: ScopeRule[] };
+
+export type ReplaceRule = {
+  id: number;
+  enabled: boolean;
+  comment: string;
+  target: 'request_head' | 'request_body' | 'response_head' | 'response_body';
+  is_regex: boolean;
+  find: string;
+  replace: string;
+  scope_only: boolean;
+};
+
+export type Target = { scheme: Scheme; host: string; port: number };
+
+export type AttackMode = 'sniper' | 'battering_ram' | 'pitchfork' | 'cluster_bomb';
+export type Attack = {
+  id: number;
+  name: string;
+  state: 'running' | 'paused' | 'done' | 'stopped';
+  mode: AttackMode;
+  target: Target;
+  total: number;
+  sent: number;
+  created: number;
+};
+export type AttackResult = {
+  n: number;
+  payloads: string[];
+  flow_id: number;
+  status: number | null;
+  resp_len: number | null;
+  duration_ms: number | null;
+  error: string | null;
+};
+
+export type Status = {
+  version: string;
+  project: string;
+  proxy_addr: string;
+  app_addr: string;
+  intercept: { enabled: boolean; responses: boolean; queued: number };
+  flows: number;
+  ca_sha256: string;
+};
+
+export type SitemapPath = {
+  path: string;
+  methods: string[];
+  count: number;
+  last_status: number | null;
+  last_flow_id: number;
+};
+export type SitemapHost = {
+  scheme: Scheme;
+  host: string;
+  port: number;
+  in_scope: boolean;
+  count: number;
+  paths: SitemapPath[];
+};
+
+export type RepeaterTab = {
+  id: number;
+  name: string;
+  target: Target;
+  raw_b64: string;
+  history: number[];
+};
+
+export type Settings = {
+  upstream_proxy: string | null;
+  verify_upstream_tls: boolean;
+  max_body_mb: number;
+  intercept_skip_mime: string[];
+};
+
+export type ServerEvent =
+  | { type: 'flow.new' | 'flow.update'; flow: Flow }
+  | { type: 'flows.cleared' }
+  | { type: 'ws.message'; message: WsMessage }
+  | { type: 'intercept.changed'; enabled: boolean; responses: boolean; queue: Omit<InterceptItem, 'message'>[] }
+  | { type: 'intruder.progress'; attack: Attack; result: AttackResult | null }
+  | { type: 'scope.changed' | 'rules.changed' | 'settings.changed' };
+
+export type FlowQuery = {
+  q?: string;
+  scope_only?: boolean;
+  source?: Source | '';
+  method?: string;
+  status?: string;
+  host?: string;
+  mime?: string;
+  search_bodies?: boolean;
+};

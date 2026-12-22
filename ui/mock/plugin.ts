@@ -1,0 +1,355 @@
+// In-memory stand-in for the Rust backend, served by the Vite dev server when VITE_MOCK=1.
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { createHash } from 'node:crypto';
+import type { Plugin } from 'vite';
+import { WebSocketServer, type WebSocket } from 'ws';
+import type { Attack, AttackResult, Flow, InterceptItem, Message, RepeaterTab, ReplaceRule, Scope, ServerEvent, Settings, SitemapHost } from '../src/lib/types';
+import { detailFor, int, makeFlow, message, requestMessage, rnd, wsFrames, type Stored } from './data.ts';
+
+export function mockBackend(): Plugin {
+  const COUNT = Number(process.env.MOCK_FLOWS ?? 600);
+  const flows: Stored[] = [];
+  let nextId = 1;
+  const now = Date.now();
+  for (let i = 0; i < COUNT; i++) flows.push(makeFlow(nextId++, now - (COUNT - i) * 700));
+  // Fixed examples so the interesting cases are always near the top.
+  const special = (patch: Partial<Flow>, mime: string) => {
+    const s = makeFlow(nextId++, now);
+    Object.assign(s.flow, { scheme: 'https', port: 443, status: 200, error: null, is_websocket: false, in_scope: true, source: 'proxy', edited: false, duration_ms: 42 }, patch);
+    s.mime = mime;
+    flows.push(s);
+    detailFor(s);
+  };
+  special({ host: 'shop.lab.local', method: 'GET', path: '/admin/reports/0/export', mime: 'binary', req_len: 0 }, 'json');
+  special({ host: 'chat.lab.local', method: 'GET', path: '/socket?room=lobby', status: 101, is_websocket: true, mime: 'text', req_len: 0 }, 'text');
+  special({ host: 'shop.lab.local', method: 'POST', path: '/login', mime: 'html', req_len: 60, edited: true, highlight: 'orange', comment: 'try SQL injection on username' }, 'html');
+  special({ host: 'api.shop.lab.local', method: 'GET', path: '/api/v1/users/12', mime: 'json', req_len: 0 }, 'json');
+
+  let scope: Scope = {
+    include: [
+      { enabled: true, scheme: 'any', host: '*.lab.local', port: null, path_prefix: '' },
+      { enabled: true, scheme: 'http', host: '127.0.0.1', port: 3000, path_prefix: '' },
+    ],
+    exclude: [{ enabled: true, scheme: 'any', host: 'shop.lab.local', port: null, path_prefix: '/logout' }],
+  };
+  let rules: ReplaceRule[] = [{ id: 1, enabled: false, comment: 'Pretend to be an old browser', target: 'request_head', is_regex: true, find: '^User-Agent: .*$', replace: 'User-Agent: Mozilla/4.0', scope_only: true }];
+  let settings: Settings = { upstream_proxy: null, verify_upstream_tls: false, max_body_mb: 10, intercept_skip_mime: ['image', 'css', 'js'] };
+  let tabs: RepeaterTab[] = [];
+  const intercept = { enabled: false, responses: false, scope_only: false };
+  let queue: InterceptItem[] = [];
+  let nextItem = 1;
+  const attacks: { attack: Attack; results: AttackResult[]; timer?: NodeJS.Timeout; concurrency: number; make: (n: number) => { payloads: string[]; raw: Buffer } }[] = [];
+
+  const sockets = new Set<WebSocket>();
+  const emit = (e: ServerEvent) => {
+    const s = JSON.stringify(e);
+    for (const ws of sockets) ws.send(s);
+  };
+  const find = (id: number) => flows.find((s) => s.flow.id === id);
+  const interceptState = () => ({ ...intercept, queue });
+  const interceptEvent = () =>
+    emit({ type: 'intercept.changed', enabled: intercept.enabled, responses: intercept.responses, queue: queue.map(({ message: _, ...rest }) => rest) });
+
+  function hold(s: Stored, kind: 'request' | 'response', msg: Message) {
+    queue.push({ id: nextItem++, flow_id: s.flow.id, kind, summary: s.flow, message: msg });
+    interceptEvent();
+  }
+  function add(s: Stored) {
+    flows.push(s);
+    emit({ type: 'flow.new', flow: s.flow });
+  }
+  function complete(s: Stored, status: number | null, resp: number | null, ms: number) {
+    Object.assign(s.flow, { status, resp_len: resp, duration_ms: ms });
+    s.detail = undefined;
+    emit({ type: 'flow.update', flow: s.flow });
+  }
+  function liveFlow() {
+    const s = makeFlow(nextId++, Date.now());
+    const { status, resp_len, duration_ms } = s.flow;
+    const held = intercept.enabled && queue.length < 6 && s.flow.source === 'proxy' && !settings.intercept_skip_mime.includes(s.mime) && (!intercept.scope_only || s.flow.in_scope) && !s.flow.is_websocket;
+    Object.assign(s.flow, { status: null, resp_len: null, duration_ms: null });
+    add(s);
+    if (held) return hold(s, 'request', requestMessage(s));
+    setTimeout(() => complete(s, status, resp_len, duration_ms ?? 0), 40 + int(300));
+  }
+  function release(item: InterceptItem) {
+    const s = find(item.flow_id)!;
+    if (item.kind === 'response') return;
+    Object.assign(s.flow, { status: 200, resp_len: 120, duration_ms: 90 });
+    s.detail = undefined;
+    emit({ type: 'flow.update', flow: s.flow });
+    if (intercept.enabled && intercept.responses) hold(s, 'response', detailFor(s).response!);
+  }
+
+  function send(target: { scheme: 'http' | 'https'; host: string; port: number }, raw: Buffer, source: 'repeater' | 'intruder', fixLength: boolean, http2: boolean): Stored {
+    const text = raw.toString('latin1');
+    const line = text.split('\r\n')[0].split(' ');
+    const headEnd = text.indexOf('\r\n\r\n');
+    const body = raw.subarray(headEnd < 0 ? raw.length : headEnd + 4);
+    const sql = /('|%27)\s*(\+|%20|\s)*or/i.test(text);
+    const admin = /admin|letmein|password123/i.test(body.toString());
+    const status = sql ? 500 : /\/users\/(\d+)/.test(line[1] ?? '') && Number(/\/users\/(\d+)/.exec(line[1])![1]) > 90 ? 404 : admin ? 302 : 200;
+    const respBody = Buffer.from(JSON.stringify(sql ? { error: "You have an error in your SQL syntax near ''' at line 1" } : { ok: status < 400, echo: (line[1] ?? '').slice(0, 200), received: body.length, pad: 'x'.repeat(admin ? 900 : 40 + int(8)) }));
+    const flow: Flow = {
+      id: nextId++, ts: Date.now(), source, method: line[0] || 'GET', scheme: target.scheme, host: target.host, port: target.port, path: line[1] ?? '/',
+      http_version: http2 ? '2' : '1.1', status, req_len: body.length, resp_len: respBody.length, mime: 'json',
+      duration_ms: 8 + int(sql ? 900 : 90), in_scope: target.host.endsWith('lab.local'), is_websocket: false, edited: false, error: null, comment: '', highlight: null,
+    };
+    let sent = raw;
+    if (fixLength) sent = Buffer.concat([Buffer.from(text.slice(0, headEnd + 4).replace(/^(content-length:\s*)\d+/im, `$1${body.length}`), 'latin1'), body]);
+    const sentHead = sent.indexOf('\r\n\r\n');
+    const request = { raw_b64: sent.toString('base64'), head_len: sentHead < 0 ? sent.length : sentHead + 4, body_len: body.length, truncated: false, content_encoding: null };
+    const response = message(`HTTP/${flow.http_version} ${status} ${status === 200 ? 'OK' : status === 302 ? 'Found' : status === 404 ? 'Not Found' : 'Internal Server Error'}\nContent-Type: application/json\nContent-Length: ${respBody.length}`, respBody);
+    const s: Stored = { flow, mime: 'json', detail: { ...flow, request, response, original_request: null, original_response: null, tls: target.scheme === 'https' ? { version: 'TLSv1.3', cipher: 'TLS13_AES_256_GCM_SHA384', verified: false } : null, remote_addr: `127.0.0.1:${target.port}` } };
+    add(s);
+    return s;
+  }
+
+  function step(a: (typeof attacks)[number]) {
+    if (a.attack.state !== 'running') return;
+    for (let i = 0; i < a.concurrency && a.attack.sent < a.attack.total; i++) {
+      const n = ++a.attack.sent;
+      const { payloads, raw } = a.make(n - 1);
+      const s = send(a.attack.target, raw, 'intruder', true, false);
+      const result: AttackResult = { n, payloads, flow_id: s.flow.id, status: s.flow.status, resp_len: s.flow.resp_len, duration_ms: s.flow.duration_ms, error: null };
+      a.results.push(result);
+      if (a.attack.sent === a.attack.total) a.attack.state = 'done';
+      emit({ type: 'intruder.progress', attack: a.attack, result });
+    }
+    if (a.attack.state === 'done') clearInterval(a.timer);
+  }
+
+  function makeAttack(spec: { name: string; target: Attack['target']; template_b64: string; mode: Attack['mode']; payload_sets: string[][]; concurrency: number; delay_ms: number }) {
+    const template = Buffer.from(spec.template_b64, 'base64').toString('latin1');
+    const parts = template.split('\xc2\xa7');
+    const positions = Math.floor(parts.length / 2);
+    const sets = spec.payload_sets;
+    const total = spec.mode === 'sniper' ? positions * sets[0].length : spec.mode === 'battering_ram' ? sets[0].length : spec.mode === 'pitchfork' ? Math.min(...sets.map((s) => s.length)) : sets.reduce((n, s) => n * s.length, 1);
+    const make = (i: number) => {
+      let payloads: (string | undefined)[];
+      if (spec.mode === 'sniper') {
+        payloads = Array(positions);
+        payloads[Math.floor(i / sets[0].length)] = sets[0][i % sets[0].length];
+      } else if (spec.mode === 'battering_ram') payloads = Array(positions).fill(sets[0][i]);
+      else if (spec.mode === 'pitchfork') payloads = sets.map((s) => s[i]);
+      else {
+        let rest = i;
+        payloads = [...sets].reverse().map((s) => { const v = s[rest % s.length]; rest = Math.floor(rest / s.length); return v; }).reverse();
+      }
+      const raw = parts.map((p, k) => (k % 2 ? (payloads[(k - 1) / 2] === undefined ? p : Buffer.from(payloads[(k - 1) / 2]!).toString('latin1')) : p)).join('');
+      return { payloads: payloads.filter((p): p is string => p !== undefined), raw: Buffer.from(raw, 'latin1') };
+    };
+    const attack: Attack = { id: attacks.length + 1, name: spec.name, state: 'running', mode: spec.mode, target: spec.target, total, sent: 0, created: Date.now() };
+    const entry = { attack, results: [] as AttackResult[], concurrency: spec.concurrency, make, timer: undefined as NodeJS.Timeout | undefined };
+    attacks.push(entry);
+    entry.timer = setInterval(() => step(entry), Math.max(150, spec.delay_ms));
+    return attack;
+  }
+
+  function list(q: URLSearchParams) {
+    const text = q.get('q')?.toLowerCase();
+    const status = q.get('status')?.toLowerCase();
+    const matched: Flow[] = [];
+    for (let i = flows.length - 1; i >= 0; i--) {
+      const s = flows[i];
+      const f = s.flow;
+      if (q.get('scope_only') && !f.in_scope) continue;
+      if (q.get('source') && f.source !== q.get('source')) continue;
+      if (q.get('method') && f.method.toLowerCase() !== q.get('method')!.toLowerCase()) continue;
+      if (status && (status.endsWith('xx') ? Math.floor((f.status ?? 0) / 100) !== Number(status[0]) : String(f.status) !== status)) continue;
+      if (q.get('host') && f.host.toLowerCase() !== q.get('host')!.toLowerCase()) continue;
+      if (q.get('mime') && f.mime !== q.get('mime')) continue;
+      if (text && !`${f.method} ${f.host}${f.path} ${f.comment}`.toLowerCase().includes(text)) {
+        if (!q.get('search_bodies')) continue;
+        const d = detailFor(s);
+        if (![d.request, d.response].some((m) => m && Buffer.from(m.raw_b64, 'base64').toString().toLowerCase().includes(text))) continue;
+      }
+      matched.push(f);
+    }
+    const before = Number(q.get('before_id') ?? Infinity);
+    const after = Number(q.get('after_id') ?? 0);
+    const limit = Math.min(Number(q.get('limit') ?? 200), 1000);
+    return { flows: matched.filter((f) => f.id < before && f.id > after).slice(0, limit), total: matched.length };
+  }
+
+  function sitemap(scopeOnly: boolean): { hosts: SitemapHost[] } {
+    const hosts = new Map<string, SitemapHost>();
+    for (const { flow: f } of flows) {
+      if (scopeOnly && !f.in_scope) continue;
+      const key = `${f.scheme}://${f.host}:${f.port}`;
+      let h = hosts.get(key);
+      if (!h) hosts.set(key, (h = { scheme: f.scheme, host: f.host, port: f.port, in_scope: f.in_scope, count: 0, paths: [] }));
+      h.count++;
+      const path = f.path.split('?')[0];
+      let p = h.paths.find((x) => x.path === path);
+      if (!p) h.paths.push((p = { path, methods: [], count: 0, last_status: null, last_flow_id: f.id }));
+      p.count++;
+      p.last_status = f.status;
+      p.last_flow_id = f.id;
+      if (!p.methods.includes(f.method)) p.methods.push(f.method);
+    }
+    return { hosts: [...hosts.values()] };
+  }
+
+  const changed = (type: 'scope.changed' | 'rules.changed' | 'settings.changed') => emit({ type });
+
+  function route(method: string, path: string, q: URLSearchParams, body: any): unknown {
+    let m: RegExpExecArray | null;
+    const at = `${method} ${path}`;
+    if (at === 'GET /status') return { version: '0.1.0-mock', project: 'default', proxy_addr: '127.0.0.1:9080', app_addr: '127.0.0.1:9081', intercept: { enabled: intercept.enabled, responses: intercept.responses, queued: queue.length }, flows: flows.length, ca_sha256: createHash('sha256').update('mock ca').digest('hex') };
+    if (at === 'GET /flows') return list(q);
+    if (at === 'DELETE /flows') {
+      const ids: number[] | undefined = body?.ids ?? q.get('ids')?.split(',').map(Number);
+      const before = flows.length;
+      if (!ids) flows.length = 0;
+      else for (let i = flows.length - 1; i >= 0; i--) if (ids.includes(flows[i].flow.id)) flows.splice(i, 1);
+      if (!ids) emit({ type: 'flows.cleared' });
+      return { deleted: before - flows.length };
+    }
+    if ((m = /^\/flows\/(\d+)$/.exec(path))) {
+      const s = find(Number(m[1]));
+      if (!s) return fail(404, 'No such flow.');
+      if (method === 'GET') return detailFor(s);
+      Object.assign(s.flow, body);
+      emit({ type: 'flow.update', flow: s.flow });
+      return s.flow;
+    }
+    if ((m = /^\/flows\/(\d+)\/ws$/.exec(path))) {
+      const s = find(Number(m[1]));
+      if (!s) return fail(404, 'No such flow.');
+      const after = Number(q.get('after_id') ?? 0);
+      return { messages: s.flow.is_websocket ? wsFrames(s.flow.id, s.flow.ts).filter((f) => f.id > after) : [] };
+    }
+    if (at === 'GET /sitemap') return sitemap(!!q.get('scope_only'));
+    if (at === 'GET /intercept') return interceptState();
+    if (at === 'PUT /intercept') {
+      Object.assign(intercept, body);
+      if (!intercept.enabled) queue.splice(0).forEach(release);
+      interceptEvent();
+      return interceptState();
+    }
+    if (at === 'POST /intercept/forward_all') {
+      const items = queue.splice(0);
+      items.forEach(release);
+      interceptEvent();
+      return { forwarded: items.length };
+    }
+    if ((m = /^\/intercept\/(\d+)\/(forward|drop)$/.exec(path))) {
+      const i = queue.findIndex((x) => x.id === Number(m![1]));
+      if (i < 0) return fail(404, 'That message is no longer held.');
+      const [item] = queue.splice(i, 1);
+      if (m[2] === 'forward') release(item);
+      else {
+        const s = find(item.flow_id)!;
+        s.flow.error = 'dropped by user';
+        emit({ type: 'flow.update', flow: s.flow });
+      }
+      interceptEvent();
+      return { ok: true };
+    }
+    if (path === '/scope') {
+      if (method === 'PUT') {
+        scope = body;
+        changed('scope.changed');
+      }
+      return scope;
+    }
+    if (path === '/rules') {
+      if (method === 'PUT') {
+        let id = Math.max(0, ...rules.map((r) => r.id));
+        rules = (body as ReplaceRule[]).map((r) => ({ ...r, id: r.id || ++id }));
+        changed('rules.changed');
+      }
+      return rules;
+    }
+    if (path === '/settings') {
+      if (method === 'PUT') {
+        settings = body;
+        changed('settings.changed');
+      }
+      return settings;
+    }
+    if (at === 'POST /send') {
+      if (body.target.host.startsWith('nope')) return fail(502, 'connect: name or service not known');
+      return send(body.target, Buffer.from(body.raw_b64, 'base64'), 'repeater', body.update_content_length, body.http2).detail;
+    }
+    if (path === '/repeater/tabs') {
+      if (method === 'PUT') tabs = body;
+      return tabs;
+    }
+    if (at === 'GET /intruder/attacks') return attacks.map((a) => a.attack);
+    if (at === 'POST /intruder/attacks') return makeAttack(body);
+    if ((m = /^\/intruder\/attacks\/(\d+)(?:\/(\w+))?$/.exec(path))) {
+      const i = attacks.findIndex((a) => a.attack.id === Number(m![1]));
+      const a = attacks[i];
+      if (!a) return fail(404, 'No such attack.');
+      if (method === 'DELETE') {
+        clearInterval(a.timer);
+        attacks.splice(i, 1);
+        return { ok: true };
+      }
+      if (m[2] === 'results') {
+        const after = Number(q.get('after_n') ?? 0);
+        return { attack: a.attack, results: a.results.filter((r) => r.n > after).slice(0, Number(q.get('limit') ?? 1000)) };
+      }
+      if (a.attack.state === 'running' || a.attack.state === 'paused') a.attack.state = m[2] === 'pause' ? 'paused' : m[2] === 'resume' ? 'running' : 'stopped';
+      emit({ type: 'intruder.progress', attack: a.attack, result: null });
+      return a.attack;
+    }
+    if (at === 'POST /browser/launch') return { ok: true, pid: 4242 };
+    return fail(404, `No route ${at}`);
+  }
+
+  class Failure {
+    constructor(readonly status: number, readonly error: string) {}
+  }
+  const fail = (status: number, error: string) => new Failure(status, error);
+
+  async function handle(req: IncomingMessage, res: ServerResponse) {
+    const url = new URL(req.url ?? '/', 'http://x');
+    const method = req.method ?? 'GET';
+    const reply = (status: number, value: unknown) => {
+      res.statusCode = status;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(value));
+    };
+    if (method !== 'GET' && req.headers['x-hermes'] !== '1') return reply(403, { error: 'Missing X-Hermes header.' });
+    if (url.pathname === '/ca.pem' || url.pathname === '/ca.der') {
+      res.setHeader('Content-Type', 'application/x-pem-file');
+      return res.end('-----BEGIN CERTIFICATE-----\nbW9jaw==\n-----END CERTIFICATE-----\n');
+    }
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const raw = Buffer.concat(chunks).toString();
+    const out = route(method, url.pathname, url.searchParams, raw ? JSON.parse(raw) : undefined);
+    if (out instanceof Failure) return reply(out.status, { error: out.error });
+    reply(200, out);
+  }
+
+  return {
+    name: 'hermes-mock',
+    configureServer(server) {
+      server.middlewares.use('/api', (req, res) => {
+        handle(req, res).catch((e) => {
+          res.statusCode = 500;
+          res.end(JSON.stringify({ error: String(e) }));
+        });
+      });
+      const wss = new WebSocketServer({ noServer: true });
+      server.httpServer?.on('upgrade', (req, socket, head) => {
+        if (req.url !== '/api/events') return;
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          sockets.add(ws);
+          ws.on('close', () => sockets.delete(ws));
+        });
+      });
+      const trickle = setInterval(() => {
+        if (sockets.size && rnd() < 0.7) liveFlow();
+      }, Number(process.env.MOCK_INTERVAL ?? 900));
+      server.httpServer?.on('close', () => {
+        clearInterval(trickle);
+        attacks.forEach((a) => clearInterval(a.timer));
+      });
+    },
+  };
+}

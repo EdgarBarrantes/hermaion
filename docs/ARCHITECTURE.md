@@ -80,11 +80,13 @@ In JSON a message is:
 
 ```json
 { "raw_b64": "<head + body, body content-decoded when ?decode=1 (default)>",
-  "head_len": 312, "body_len": 1830, "truncated": false, "content_encoding": "gzip" }
+  "head_len": 312, "body_len": 1830, "truncated": false, "content_encoding": "gzip",
+  "decoded": true }
 ```
 
 With `decode=1` (default) the body is decompressed (gzip, deflate, br, zstd) and the
-`Content-Encoding` header stays in the head as received. Bodies over 10 MB are stored up to the
+`Content-Encoding` header stays in the head as received. `decoded` says whether the body in
+`raw_b64` really was decompressed (false when decoding failed, was skipped or was not asked for). Bodies over 10 MB are stored up to the
 limit and marked `truncated`.
 
 ## Types
@@ -153,9 +155,9 @@ All under `/api`, JSON in and out, errors as `{ "error": "text" }` with a 4xx/5x
 | DELETE `/flows` | `ids` (optional list; none = all) | `{ deleted }` |
 | GET `/flows/{id}/ws` | `after_id`, `limit` | `{ messages: WsMessage[] }` |
 | GET `/sitemap` | `scope_only` | `{ hosts: [{ scheme, host, port, in_scope, count, paths: [{ path, methods, count, last_status, last_flow_id }] }] }` |
-| GET `/intercept` | | `{ enabled, responses, queue: InterceptItem[] }` |
+| GET `/intercept` | | `{ enabled, responses, scope_only, queue: InterceptItem[] }` |
 | PUT `/intercept` | `{ enabled?, responses?, scope_only? }` | same as GET |
-| POST `/intercept/{id}/forward` | `{ raw_b64? }` (edited message; absent = as is) | `{ ok }` |
+| POST `/intercept/{id}/forward` | `{ raw_b64? }` (edited message, sent exactly as given: the UI has already fixed `Content-Length` and removed `Content-Encoding` if it edited a decoded body; absent = as is) | `{ ok }` |
 | POST `/intercept/{id}/drop` | | `{ ok }` |
 | POST `/intercept/forward_all` | | `{ forwarded }` |
 | GET, PUT `/scope` | `Scope` | `Scope` |
