@@ -39,7 +39,9 @@ findings, so each one has to stand on its own.
 
 A finding is confirmed when you made it happen: a failing test you wrote in a temp dir, a curl
 against a copy you started on free ports, a script against the lab. Say which. If you could not
-run it, mark it `plausible` and say what stopped you. Do not report what you only suspect from
+run it, mark it `plausible` and say what stopped you. For memory findings measure with a
+counting global allocator, not by eye. Run overflow and limit cases in both debug and release:
+the results differ. A second Vite dev server in a copy of `ui/` needs `--bypass-lock`. Do not report what you only suspect from
 reading without marking it so. Localhost only, free ports, stop what you started by pid.
 
 ## Findings format

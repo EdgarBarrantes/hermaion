@@ -27,6 +27,9 @@ hermes/
     ca.rs               root CA (rcgen), leaf certificates cached per host
     proxy/              listener, CONNECT, TLS interception, HTTP/1.1 + h2, WebSocket relay
     intercept.rs        the queue of held messages
+    app.rs, lib.rs      shared state and start up (a lib, so tests run Hermes in process)
+    exchange.rs         one request and response: recording, rules, intercept
+    model.rs, codec.rs, events.rs
     store.rs            SQLite (rusqlite, bundled), one file per project
     scope.rs            scope rules
     rules.rs            match and replace
@@ -40,13 +43,15 @@ hermes/
   tests/                integration tests against local test servers only
 ```
 
-Stack: tokio, hyper 1, rustls (ring), rcgen, tokio-tungstenite, rusqlite (bundled), axum, serde,
-clap, rust-embed. UI: Svelte 5, Vite, TypeScript, CodeMirror 6. No telemetry, no network calls
+Stack: tokio, hyper 1 (HTTP/2), rustls (ring), rcgen, rusqlite (bundled), axum, serde, clap,
+rust-embed. The proxy's HTTP/1.1 and WebSocket handling is Hermes' own code on the raw bytes, so
+what was sent is what is stored and forwarded (tokio-tungstenite is used by the tests). UI: Svelte 5, Vite, TypeScript, CodeMirror 6. No telemetry, no network calls
 other than the traffic the user sends.
 
 Data lives in `~/.local/share/hermes/`: `ca/` (root key and certificate, key mode 0600) and
 `projects/<name>.db`. `--project <name>` picks the project, default `default`.
-`--data-dir`, `--proxy-addr`, `--app-addr` override the defaults.
+`--data-dir`, `--proxy-addr`, `--app-addr` override the defaults; `--allow-remote` permits a
+non-loopback address.
 
 ## Rules that are not up for change
 
@@ -65,8 +70,15 @@ Data lives in `~/.local/share/hermes/`: `ca/` (root key and certificate, key mod
    over a plain socket (or TLS), without normalising headers. Only `Content-Length` is updated,
    and only when asked.
 6. **Upstream certificates are not verified by default** (labs use self-signed ones); the flow
-   records whether verification would have passed.
+   records whether verification would have passed. With the `verify_upstream_tls` setting on,
+   bad certificates are refused.
 7. **Tests talk to localhost only.**
+8. **Hermes never sends to itself.** Repeater, intruder and MCP sends refuse the proxy and app
+   listeners' own addresses (every loopback spelling of them), as the proxy does.
+9. **A send goes to its target and nowhere else.** With an upstream proxy set, every send (http
+   as well as https) goes through a `CONNECT` tunnel to the target, so the request bytes cannot
+   steer it to another host. A target host containing `/ @ ? #`, whitespace or control bytes is
+   refused. One response keeps at most 1 MiB of head, interim responses and trailers together.
 
 ## Messages
 
@@ -88,6 +100,23 @@ With `decode=1` (default) the body is decompressed (gzip, deflate, br, zstd) and
 `Content-Encoding` header stays in the head as received. `decoded` says whether the body in
 `raw_b64` really was decompressed (false when decoding failed, was skipped or was not asked for). Bodies over 10 MB are stored up to the
 limit and marked `truncated`.
+
+What the proxy changes on its own, and nothing else:
+
+- The request line of a plain proxy request is rewritten from absolute-form to origin-form, and
+  `Proxy-Connection` / `Proxy-Authorization` are removed; the stored head is what was sent.
+- `Expect: 100-continue` is answered by Hermes itself (the header is still forwarded).
+- Chunk boundaries and chunk extensions are not kept; the body is re-chunked.
+- HTTP/2 (both sides; offered to the client only when the server chose it): header names are
+  lowercase, repeated headers are grouped by name, `Cookie` lines are joined with `; `, and the
+  stored request starts with a `Host` line made from `:authority`.
+
+`body_len` in a message is the length of the body inside `raw_b64` (decoded when decoded);
+`Flow.req_len` / `resp_len` are the full lengths seen on the wire, also when truncated.
+
+In a CONNECT tunnel TLS is intercepted; a payload that starts like an HTTP request (browsers do
+this for `ws://`) is handled as HTTP; anything else is relayed untouched and not recorded. A
+client that rejects the certificate leaves a `CONNECT` flow with the error.
 
 ## Types
 
@@ -186,6 +215,25 @@ that has `Transfer-Encoding`. Nothing else in the request changes.
 
 Attacks store at most 1 MB of each response body.
 
+Details of the history, intercept and settings routes:
+
+- `/flows`: `total` counts the flows matching the filters, ignoring `limit`, `before_id` and
+  `after_id`. `host` and `mime` match exactly. `q` is a case-insensitive substring of method, URL,
+  status, mime and comment; with `search_bodies=1` also of the decoded request and response.
+  `in_scope` follows the current scope: changing the scope updates the stored flows.
+- Flags in queries take `1`/`0` or `true`/`false`. `DELETE /flows` takes `?ids=1,2` or
+  `{ "ids": [1,2] }`.
+- `GET`/`PUT /intercept` also return `scope_only`. A forwarded `raw_b64` equal to the shown
+  message means "as is". An edited one whose body was shown decoded is sent without
+  `Content-Encoding`; `Content-Length` is updated to the edited body; a head with only LF line
+  ends is converted to CRLF. Not held: mimes in `intercept_skip_mime` (requests are judged by
+  the file extension), `text/event-stream` responses, bodies over 64 MB.
+- A dropped message is answered to the client with a 502, and the flow's `error` says so.
+- `PUT /scope`, `/rules`, `/settings` replace the whole value; absent settings fields return to
+  their defaults. A rule with `id` 0 or none gets one. Body rules see the decoded response body.
+- WebSocket fragments are recorded as one message; `permessage-deflate` is inflated for the
+  record only.
+
 ## Events
 
 `GET /api/events` upgrades to a WebSocket. Server to client, one JSON object per text frame:
@@ -199,7 +247,9 @@ Attacks store at most 1 MB of each response body.
 { "type": "scope.changed" | "rules.changed" | "settings.changed" }
 ```
 
-Flow events are batched at most every 50 ms so a busy page does not flood the UI.
+Events are flushed at most every 50 ms, updates to one flow collapsing into the latest, so a busy
+page does not flood the UI. `flows.cleared` follows any deletion (reload the list). A subscriber
+that falls too far behind is disconnected, and should reconnect and reload.
 
 ## MCP
 

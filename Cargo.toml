@@ -1,0 +1,50 @@
+[package]
+name = "hermes"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+axum = { version = "0.8.9", features = ["ws"] }
+base64 = "0.23.1"
+brotli-decompressor = "6.4.2"
+bytes = "1.12.2"
+clap = { version = "4.6.10", features = ["derive"] }
+flate2 = "1.1.11"
+futures-util = "0.3.34"
+http = "1.6.0"
+http-body-util = "0.1.5"
+hyper = { version = "1", features = ["http1", "http2", "client", "server"] }
+hyper-util = { version = "0.1.22", features = ["tokio"] }
+memchr = "2.8.4"
+mime_guess = "2.0.5"
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "crypto", "x509-parser"] }
+regex = "1.13.2"
+ring = "0.17.14"
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint", "functions"] }
+rust-embed = "8.14.0"
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8.5"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+time = "0.3.55"
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+webpki-roots = "1.0.12"
+zstd = "0.14.5"
+
+[dev-dependencies]
+axum = "0.8.9"
+base64 = "0.23.1"
+flate2 = "1.1.11"
+hyper-util = { version = "0.1.22", features = ["server", "server-auto", "tokio", "http1", "http2", "service"] }
+reqwest = { version = "0.12.23", default-features = false, features = ["rustls-tls-manual-roots-no-provider", "http2"] }
+tempfile = "3.27.0"
+tokio-tungstenite = "0.30.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
