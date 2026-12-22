@@ -1,7 +1,8 @@
 // Shared UI state and the actions several screens use.
 import { api } from '../lib/api';
-import { connectEvents } from '../lib/events';
-import type { Attack, InterceptState, ServerEvent, Status } from '../lib/types';
+import { connectEvents, type Connection } from '../lib/events';
+import type { Attack, InterceptStep, ServerEvent, Status } from '../lib/types';
+import { emptyQueue, QueueSync } from './queue';
 
 export const SCREENS = [
   { id: 'history', label: 'History' },
@@ -20,9 +21,8 @@ const initial = location.hash.slice(1) as ScreenId;
 
 export const app = $state({
   screen: (SCREENS.some((s) => s.id === initial) ? initial : 'history') as ScreenId,
-  connection: 'connecting' as 'connecting' | 'open' | 'closed',
+  connection: 'connecting' as Connection,
   status: null as Status | null,
-  intercept: { enabled: false, responses: false, queue: [] } as InterceptState,
   toasts: [] as { id: number; text: string; bad: boolean }[],
   menu: null as { x: number; y: number; items: MenuItem[] } | null,
   ask: null as { title: string; value: string; done: (v: string | null) => void } | null,
@@ -33,6 +33,12 @@ export const app = $state({
   wire: [] as { id: number; cls: string }[],
   flowCount: 0,
 });
+
+/** The held queue. Replaced whole, never changed in place, so 500 entries stay cheap. */
+class Held {
+  state = $state.raw(emptyQueue());
+}
+export const held = new Held();
 
 export function go(screen: ScreenId) {
   app.screen = screen;
@@ -89,22 +95,20 @@ export function listen(l: Listener) {
   return () => listeners.delete(l);
 }
 
-let interceptSeq = 0;
-export async function loadIntercept() {
-  const seq = ++interceptSeq;
-  const state = await attempt(api.intercept());
-  // An older reply must not overwrite a newer one.
-  if (state && seq === interceptSeq) app.intercept = state;
-}
+const queue = new QueueSync(
+  () => api.intercept(),
+  (s) => (held.state = s),
+  (e) => toast(e instanceof Error ? e.message : String(e), true),
+);
+export const loadIntercept = () => queue.load();
+/** Takes a message off the list once Hermes said it is no longer held. */
+export const dequeue = (id: number) => queue.remove(id);
 
 export async function setIntercept(patch: { enabled?: boolean; responses?: boolean; scope_only?: boolean }) {
   const state = await attempt(api.setIntercept(patch));
-  if (state) {
-    interceptSeq++;
-    app.intercept = { ...app.intercept, ...state, ...patch };
-  }
+  if (state) queue.adopt(state);
 }
-export const toggleIntercept = () => setIntercept({ enabled: !app.intercept.enabled });
+export const toggleIntercept = () => setIntercept({ enabled: !held.state.enabled });
 
 export async function loadStatus() {
   const s = await attempt(api.status());
@@ -116,29 +120,35 @@ export async function loadStatus() {
 
 export function start(): () => void {
   loadStatus();
-  loadIntercept();
+  let opened = false;
   return connectEvents({
     state: (s) => {
       app.connection = s;
-      if (s === 'open') for (const l of listeners) l.opened?.();
+      // The queue is read once the events are coming, so that no step falls in between. With
+      // the events refused it is read anyway.
+      if ((s === 'open' && !opened) || s === 'full') queue.load();
+      if (s === 'open') {
+        opened = true;
+        for (const l of listeners) l.opened?.();
+      }
     },
     resync: () => {
       loadStatus();
-      loadIntercept();
+      queue.restart();
       for (const l of listeners) l.resync?.();
     },
     batch: (batch) => {
-      let held = false;
+      const steps: InterceptStep[] = [];
       let added = 0;
       for (const e of batch) {
-        if (e.type === 'intercept.changed') held = true;
+        if (e.type === 'intercept.changed') steps.push(e);
         else if (e.type === 'flow.new') added++;
         else if (e.type === 'flows.cleared') {
           app.flowCount = added = 0;
           app.wire = [];
         }
       }
-      if (held) loadIntercept();
+      queue.steps(steps);
       app.flowCount += added;
       const done = batch.flatMap((e) => (e.type === 'flow.update' && e.flow.status ? [{ id: e.flow.id, cls: 's' + Math.floor(e.flow.status / 100) }] : []));
       if (done.length) app.wire = [...app.wire, ...done].slice(-60);

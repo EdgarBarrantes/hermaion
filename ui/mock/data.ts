@@ -157,9 +157,14 @@ export function detailFor(s: Stored): FlowDetail {
 }
 
 export function wsFrames(flowId: number, ts: number): WsMessage[] {
-  return Array.from({ length: 12 }, (_, i) => {
+  const frames = Array.from({ length: 12 }, (_, i): WsMessage => {
     const out = i % 3 !== 2;
     const text = out ? JSON.stringify({ type: 'say', seq: i, text: pick(['hi', 'anyone there?', '<b>x</b>']) }) : JSON.stringify({ type: 'ack', seq: i });
-    return { id: flowId * 1000 + i + 1, flow_id: flowId, ts: ts + i * 420, dir: out ? 'out' : 'in', opcode: i === 6 ? 'ping' : 'text', data_b64: Buffer.from(i === 6 ? '' : text).toString('base64'), len: i === 6 ? 0 : text.length } satisfies WsMessage;
+    return { id: flowId * 1000 + i + 1, flow_id: flowId, ts: ts + i * 420, dir: out ? 'out' : 'in', opcode: i === 6 ? 'ping' : 'text', data_b64: Buffer.from(i === 6 ? '' : text).toString('base64'), len: i === 6 ? 0 : text.length, stored: i === 6 ? 0 : text.length };
   });
+  const extra = (opcode: WsMessage['opcode'], text: string, len = text.length): WsMessage => ({ id: flowId * 1000 + frames.length + 1, flow_id: flowId, ts: ts + frames.length * 420, dir: 'in', opcode, data_b64: Buffer.from(text).toString('base64'), len, stored: text.length });
+  frames.push(extra('text', 'recorded in part ' + 'x'.repeat(20_000), 3_000_000));
+  frames.push(extra('other', 'reserved'));
+  frames.push(extra('notice', 'recording stopped: this WebSocket reached its 64 MiB limit. Frames are still relayed.'));
+  return frames;
 }

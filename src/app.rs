@@ -2,6 +2,7 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, RwLock};
 
 use anyhow::{Result, anyhow};
@@ -9,6 +10,7 @@ use anyhow::{Result, anyhow};
 use crate::ca::Ca;
 use crate::events::{Event, Events};
 use crate::intercept::Intercept;
+use crate::intruder::Intruder;
 use crate::model::Settings;
 use crate::proxy::upstream::UpstreamTls;
 use crate::rules::{CompiledRules, ReplaceRule};
@@ -24,7 +26,11 @@ pub struct App {
     pub store: Arc<Store>,
     pub events: Events,
     pub intercept: Intercept,
+    pub intruder: Intruder,
+    pub body_search: crate::api::BodySearch,
     pub tls: UpstreamTls,
+    /// Exchanges not finished yet: shutdown waits a moment for them.
+    pub in_flight: AtomicUsize,
     scope: RwLock<Arc<CompiledScope>>,
     rules: RwLock<Arc<CompiledRules>>,
     settings: RwLock<Arc<Settings>>,
@@ -58,7 +64,10 @@ impl App {
             app_addr,
             ca,
             intercept: Intercept::new(events.clone()),
+            intruder: Intruder::new(store.next_attack),
+            body_search: Default::default(),
             tls: UpstreamTls::new()?,
+            in_flight: AtomicUsize::new(0),
             scope: RwLock::new(Arc::new(CompiledScope::new(scope).map_err(|e| anyhow!(e))?)),
             rules: RwLock::new(Arc::new(CompiledRules::new(rules).map_err(|e| anyhow!(e))?)),
             settings: RwLock::new(Arc::new(settings)),
@@ -105,6 +114,9 @@ impl App {
     pub async fn set_settings(&self, settings: Settings) -> Result<()> {
         if let Some(p) = &settings.upstream_proxy {
             crate::proxy::upstream::parse_proxy(p).map_err(|e| anyhow!(e))?;
+        }
+        if !(1..=65536).contains(&settings.max_proxy_connections) {
+            return Err(anyhow!("max_proxy_connections must be 1 to 65536"));
         }
         if settings.max_body_mb > 512 {
             return Err(anyhow!("max_body_mb can be 512 at most"));

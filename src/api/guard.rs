@@ -1,11 +1,13 @@
-//! Rule 2: pages opened through the proxy can reach this listener, so it only answers
-//! requests addressed to it by its own name and, for writes, carrying `X-Hermes: 1`.
+//! Rule 2: any web page the user opens can send requests to this listener, so it only
+//! answers those addressed to it by its own name, not sent by another site, and (for all of
+//! `/api` but the certificate downloads and the events socket) carrying `X-Hermes: 1`, which
+//! a page cannot add to a request for another origin. The table is in docs/ARCHITECTURE.md.
 
 use std::net::{IpAddr, SocketAddr};
 
 use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
-use axum::http::{Method, StatusCode, header};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
@@ -13,13 +15,18 @@ use super::{ApiError, AppState};
 use crate::proxy::upstream::split_authority;
 
 fn is_own(app_addr: SocketAddr, authority: &str) -> bool {
-    if authority.contains('@') {
-        return false;
-    }
     let Some((host, port)) = split_authority(authority, Some(80)) else {
         return false;
     };
-    if port != app_addr.port() {
+    // Exactly the usual spelling: no user part, no `:+80`, nothing behind the brackets.
+    let name = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.clone()
+    };
+    let usual = authority.eq_ignore_ascii_case(&format!("{name}:{port}"))
+        || port == 80 && authority.eq_ignore_ascii_case(&name);
+    if !usual || port != app_addr.port() {
         return false;
     }
     if host == "localhost" {
@@ -53,18 +60,58 @@ fn check(app_addr: SocketAddr, req: &Request) -> Result<(), &'static str> {
         }
     }
     let read = matches!(*req.method(), Method::GET | Method::HEAD);
-    // MCP clients are not browsers and cannot be asked for the header.
-    if !read && req.uri().path() != "/mcp" && req.headers().get("x-hermes").is_none_or(|v| v != "1")
-    {
-        return Err("writes need the header X-Hermes: 1");
+    let path = req.uri().path();
+    let events = path == "/api/events" && read;
+    // Browsers say who sent a request, also where they send no Origin (an <img>, a link).
+    for site in req.headers().get_all("sec-fetch-site") {
+        match site.as_bytes() {
+            b"same-origin" => {}
+            b"none" if !events => {}
+            _ => {
+                return Err(
+                    "requests from other pages are refused; to open Hermes, type its address",
+                );
+            }
+        }
+    }
+    // MCP clients are not browsers and cannot be asked for the header; `/mcp` wants a JSON
+    // content type instead. A browser cannot add it to a download or a WebSocket.
+    let exempt = path == "/mcp"
+        || read && !(path == "/api" || path.starts_with("/api/"))
+        || read && matches!(path, "/api/ca.pem" | "/api/ca.der")
+        || events;
+    let mut marks = req.headers().get_all("x-hermes").iter();
+    let marked = marks.next().is_some_and(|v| v == "1") && marks.next().is_none();
+    if !exempt && !marked {
+        return Err("this request needs the header X-Hermes: 1");
     }
     Ok(())
 }
 
 pub async fn guard(State(app): State<AppState>, req: Request, next: Next) -> Response {
-    if let Err(why) = check(app.app_addr, &req) {
-        return ApiError(StatusCode::FORBIDDEN, why.into()).into_response();
+    let path = req.uri().path();
+    let data = path == "/api" || path.starts_with("/api/") || path == "/mcp";
+    let mut res = match check(app.app_addr, &req) {
+        Err(why) => ApiError(StatusCode::FORBIDDEN, why.into()).into_response(),
+        Ok(()) => answer(req, next).await,
+    };
+    // Keeps answers out of the pages (and renderer processes) of other sites. No CORS
+    // header is ever sent.
+    let headers = res.headers_mut();
+    let mut set = |name, value| headers.insert(name, HeaderValue::from_static(value));
+    set(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    set(header::X_FRAME_OPTIONS, "DENY");
+    set(
+        header::HeaderName::from_static("cross-origin-resource-policy"),
+        "same-origin",
+    );
+    if data {
+        set(header::CACHE_CONTROL, "no-store");
     }
+    res
+}
+
+async fn answer(req: Request, next: Next) -> Response {
     let api = req.uri().path().starts_with("/api/");
     let res = next.run(req).await;
     // The framework's own errors are plain text; the contract says JSON.

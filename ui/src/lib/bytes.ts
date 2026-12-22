@@ -145,3 +145,6 @@ export function isBinary(b: Uint8Array): boolean {
   for (let i = 0; i < sample.length; i++) if (sample.charCodeAt(i) === 0xfffd) bad++;
   return bad / sample.length > 0.1;
 }
+
+/** The number of bytes base64 text stands for. */
+export const b64Size = (b64: string) => (b64.length / 4) * 3 - (b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0);

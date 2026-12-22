@@ -248,3 +248,9 @@ export function flowUrl(f: { scheme: string; host: string; port: number; path: s
   const path = /^https?:\/\//i.test(f.path) ? f.path.replace(/^https?:\/\/[^/]*/i, '') : f.path;
   return `${f.scheme}://${authority(f as Target)}${path.startsWith('/') ? path : '/' + path}`;
 }
+
+/**
+ * Lists and events cut a flow's long texts and end them in `…`. Such a row is for reading only:
+ * anything that uses the text takes it from `GET /flows/{id}`.
+ */
+export const isCut = (f: { method: string; host: string; path: string; comment: string }) => [f.method, f.host, f.path, f.comment].some((t) => t.endsWith('…'));

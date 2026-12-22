@@ -51,21 +51,55 @@ other than the traffic the user sends.
 Data lives in `~/.local/share/hermes/`: `ca/` (root key and certificate, key mode 0600) and
 `projects/<name>.db`. `--project <name>` picks the project, default `default`.
 `--data-dir`, `--proxy-addr`, `--app-addr` override the defaults; `--allow-remote` permits a
-non-loopback address.
+non-loopback proxy address. `ca/` and `projects/` are set to 0700 and the files in `projects/`
+to 0600 at every start. A missing, damaged or mismatched half of the CA stops the start with an
+explanation: Hermes never replaces a CA by itself.
+
+Connections: the soft limit on open files is raised to the hard one. The proxy serves at most
+`max_proxy_connections` at once (default 512, lowered to (limit - 320) / 2 when the limit on open
+files is small) and answers further ones 503, or just closes them while 32 such answers are
+already going out. The app listener has its own budget of 128; further ones wait. On Ctrl-C or
+SIGTERM Hermes stops accepting, gives exchanges under way 2 s, writes out the history and exits
+0. Leaf certificates are made only for DNS host names and IP addresses, never wildcards (any
+other name gets a TLS alert), and the last 1024 used are kept.
 
 ## Rules that are not up for change
 
-1. **Loopback only by default.** Binding anything to a non-loopback address needs an explicit flag
-   and prints a warning.
-2. **The app listener defends itself against web pages.** Pages opened through the proxy can reach
-   `127.0.0.1:9081`. So: reject requests whose `Host` is not the app address (`127.0.0.1`,
-   `localhost`, `[::1]` with the right port); reject any `Origin` that is not the app's own; every
-   non-GET request and the `/api/events` and `/mcp` endpoints need the header check above plus,
-   for REST writes, `X-Hermes: 1`. No CORS headers are ever sent.
-3. **The proxy never proxies to its own app listener** and never intercepts it.
+1. **Loopback only by default.** `--allow-remote` lets the proxy listener, and only it, bind a
+   non-loopback address, and prints a warning that names what is exposed (no password: an open
+   proxy to the hosts this machine reaches, and writes into history and the intercept queue). The
+   app listener (UI, API, MCP) refuses to bind a non-loopback address whatever the flags say: use
+   an SSH port forward. A client that reaches the proxy from a non-loopback address may not reach
+   loopback, link-local or the machine's own addresses through it (403, nothing recorded); with an
+   upstream proxy, a name Hermes cannot resolve is refused to such a client too.
+2. **The app listener defends itself against web pages.** Any page the user opens can send
+   requests to `127.0.0.1:9081`, and must neither read from it nor make it work. Every request,
+   on every route, needs exactly one `Host` that is the app address (`127.0.0.1`, `localhost` or
+   `[::1]`, with the port in plain digits), no `Origin` but the app's own, and no
+   `Sec-Fetch-Site` but `same-origin` or `none` (so a link to Hermes on another page answers 403:
+   type the address). On top of that:
+
+   | Route | Also needed |
+   |---|---|
+   | everything under `/api`, `GET` and unknown routes included | `X-Hermes: 1` |
+   | `GET /api/ca.pem`, `GET /api/ca.der` (plain downloads) | nothing |
+   | `GET /api/events` (a WebSocket cannot carry custom headers) | `Sec-Fetch-Site`, when sent, is `same-origin` |
+   | `/mcp` | `Content-Type: application/json` (a page would need a preflight, which fails) |
+   | `GET` of the UI's files | nothing |
+   | any other method anywhere else | `X-Hermes: 1` |
+
+   A refusal is a 403 (415 for the content type on `/mcp`). Every answer carries
+   `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy: same-origin` and
+   `X-Frame-Options: DENY`; answers of `/api` and `/mcp` also `Cache-Control: no-store`. No CORS
+   headers are ever sent. A 500 says "internal error" only; the detail is in the log.
+3. **The proxy never proxies to its own app listener** and never intercepts it. On Hermes' own
+   ports every link-local address is refused, and with an upstream proxy so is a name Hermes
+   cannot resolve itself.
 4. **Active tools respect scope when driven by MCP.** `send_request` and intruder attacks started
    over MCP are refused when the target is out of scope, and refused altogether while the scope
-   is empty. The UI can send anywhere (the user typed it).
+   is empty. The UI can send anywhere (the user typed it). A path has to be in scope however a
+   server may read it (`/app/..%2fadmin` is not in `/app` here), and a name is looked up only after
+   the scope allowed it.
 5. **Fidelity over tidiness.** Repeater, intruder and MCP sends write the bytes the user gave,
    over a plain socket (or TLS), without normalising headers. Only `Content-Length` is updated,
    and only when asked.
@@ -74,11 +108,14 @@ non-loopback address.
    bad certificates are refused.
 7. **Tests talk to localhost only.**
 8. **Hermes never sends to itself.** Repeater, intruder and MCP sends refuse the proxy and app
-   listeners' own addresses (every loopback spelling of them), as the proxy does.
+   listeners' own addresses (every loopback spelling of them), as the proxy does. The name is
+   resolved once: the send connects to the addresses that were checked. A name without an address
+   fails there (`/send`: a flow with `error`; an attack: 400), except behind an upstream proxy, which
+   resolves the target itself; then the proxy's own address is the one checked and used.
 9. **A send goes to its target and nowhere else.** With an upstream proxy set, every send (http
    as well as https) goes through a `CONNECT` tunnel to the target, so the request bytes cannot
-   steer it to another host. A target host containing `/ @ ? #`, whitespace or control bytes is
-   refused. One response keeps at most 1 MiB of head, interim responses and trailers together.
+   steer it to another host. A target host that is not a DNS name (ASCII letters, digits,
+   `- . _`; international names as `xn--`) or an IP address is refused with a 400. One response keeps at most 1 MiB of head, interim responses and trailers together.
    Over HTTP/2 a request whose path or `Host` would be rewritten on the wire is refused, server
    push is off, and `CONNECT` is refused. The recorded request is what was really written: an
    upload cut short by an early response shows short. A body with more than 5 content codings
@@ -103,7 +140,8 @@ In JSON a message is:
 
 With `decode=1` (default) the body is decompressed (gzip, deflate, br, zstd) and the
 `Content-Encoding` header stays in the head as received. `decoded` says whether the body in
-`raw_b64` really was decompressed (false when decoding failed, was skipped or was not asked for). Bodies over 10 MB are stored up to the
+`raw_b64` really was decompressed (false when decoding failed, was skipped or was not asked for,
+and when a complete body would decode to more than 64 MiB: a part is never shown as the whole). Bodies over 10 MB are stored up to the
 limit and marked `truncated`.
 
 What the proxy changes on its own, and nothing else:
@@ -140,7 +178,8 @@ type Flow = {
   in_scope: boolean;
   is_websocket: boolean;
   edited: boolean;       // changed by intercept or a rule
-  error: string | null;  // connect/TLS/timeout error text
+  error: string | null;  // connect/TLS/timeout error text; a text starting with "note: " is no
+                         // failure: the exchange completed (status is set) and this is worth knowing
   comment: string; highlight: string | null;  // highlight: red|orange|yellow|green|blue|purple
 };
 
@@ -153,14 +192,24 @@ type FlowDetail = Flow & {
 };
 
 type WsMessage = { id: number; flow_id: number; ts: number; dir: "out" | "in";
-                   opcode: "text" | "binary" | "ping" | "pong" | "close"; data_b64: string; len: number };
+                   opcode: "text" | "binary" | "ping" | "pong" | "close"
+                         | "other"      // a reserved opcode (3-7, 11-15)
+                         | "notice";    // text by Hermes about the recording, never on the wire
+                   data_b64: string;    // the recorded payload; in an event its first 4096 bytes
+                   len: number;         // true payload length, inflated
+                   stored: number };    // bytes recorded: less than len = cut when recorded
 
 type InterceptItem = { id: number; flow_id: number; kind: "request" | "response";
                        summary: Flow; message: Message };
+type InterceptState = { enabled: boolean; responses: boolean; scope_only: boolean;
+                        seq: number;    // rises by one with every change, see Events
+                        queued: number; // held now
+                        passed: number; // let through because the queue was full, since switched on
+                        queue: (InterceptItem | InterceptItem & { message: null })[] };  // oldest first
 
 type ScopeRule = { enabled: boolean; scheme: "any" | "http" | "https";
                    host: string;       // glob: *.example.com, exact host, or /regex/
-                   port: number | null; path_prefix: string };
+                   port: number | null; path_prefix: string };   // see "Scope rules" below
 type Scope = { include: ScopeRule[]; exclude: ScopeRule[] };  // empty include = nothing in scope
 
 type ReplaceRule = { id: number; enabled: boolean; comment: string;
@@ -176,6 +225,45 @@ type AttackResult = { n: number; payloads: string[]; flow_id: number; status: nu
                       resp_len: number | null; duration_ms: number | null; error: string | null };
 ```
 
+### Scope rules
+
+A request is in scope when an enabled include covers it and no enabled exclude does. What cannot
+be read (a host that is no host name, a path that is not a path) is not covered by an include
+and is covered by an exclude.
+
+Host, the same for include and exclude. Both sides are first put in one spelling: lower case,
+no IPv6 brackets, one trailing dot dropped, international names in punycode (`xn--`), addresses
+in their usual form (`127.1`, `0x7f000001` and `[::ffff:127.0.0.1]` are `127.0.0.1`). Then:
+
+- `*` is any run of characters (dots too), `?` one character. `/regex/` is case-insensitive and
+  is compared with the punycode form. All three cover the whole host: `/lab\.test/` does not
+  match `lab.test.evil.net` (write `/.*lab\.test.*/` for that).
+- An exclude with an empty host is for every host. An include with an empty host is an
+  unfinished rule and covers nothing; `*` is every host.
+- `lab.test:8080` in the host field sets the port. No port is every port. A request without a
+  port has the default one of its scheme (80, 443).
+- Names in scripts or with characters that need the Unicode mapping tables (combining marks,
+  full-width letters) are refused with a 400: write their `xn--` form.
+
+Path of an include. The query is cut off; the path is split at `/`; each segment is
+percent-decoded once (an encoded slash stays inside its segment); empty segments and `.` are
+dropped and `..` removes the segment before it. The rule's prefix is read the same way (a missing
+first `/` is added, a last one means nothing) and has to equal the first segments, in the same
+case: `/app` covers `/app`, `/app/x`, `//app`, `/%61pp` and not `/application`, `/App` or
+`/app/../admin`. An empty prefix or `/` covers everything, `*` included.
+
+Path of an exclude. Anything some server could take for a path at or below the prefix is
+covered. All of these are tried, in every combination: up to 5 more layers of percent-decoding;
+`\` as a separator or not; a decoded `?` or `#` as the end of the path or not; `;x` as a parameter
+or as part of the name; `//` as one separator or as an empty segment that `..` removes. The compare
+ignores case, dots and spaces at the end of a name, and what follows a NUL. A path that enters the
+folder and leaves it again (`/admin/../x`) counts. A path over 8 KiB, or with more layers of
+encoding, is covered by every exclude that has a path. Not looked at: overlong UTF-8, `%u002f`.
+
+`PUT /scope` answers 400 for a rule that means nothing: an unknown scheme, a host that is a URL,
+two different ports, a `?` or `#` in the prefix, a bad regex. Such a rule in a project from before
+this check covers nothing as an include and everything as an exclude.
+
 ## REST
 
 All under `/api`, JSON in and out, errors as `{ "error": "text" }` with a 4xx/5xx status.
@@ -187,9 +275,10 @@ All under `/api`, JSON in and out, errors as `{ "error": "text" }` with a 4xx/5x
 | GET `/flows/{id}` | `decode` | `FlowDetail` |
 | PATCH `/flows/{id}` | `{ comment?, highlight? }` | `Flow` |
 | DELETE `/flows` | `ids` (optional list; none = all) | `{ deleted }` |
-| GET `/flows/{id}/ws` | `after_id`, `limit` | `{ messages: WsMessage[] }` |
+| GET `/flows/{id}/ws` | `after_id`, `limit` (default 500, max 5000) | `{ messages: WsMessage[], more: boolean }` in id order |
 | GET `/sitemap` | `scope_only` | `{ hosts: [{ scheme, host, port, in_scope, count, paths: [{ path, methods, count, last_status, last_flow_id }] }] }` |
-| GET `/intercept` | | `{ enabled, responses, scope_only, queue: InterceptItem[] }` |
+| GET `/intercept` | | `InterceptState` |
+| GET `/intercept/{id}` | | `InterceptItem`, always with its message; 404 when no longer held |
 | PUT `/intercept` | `{ enabled?, responses?, scope_only? }` | same as GET |
 | POST `/intercept/{id}/forward` | `{ raw_b64? }` (edited message, sent exactly as given: the UI has already fixed `Content-Length` and removed `Content-Encoding` if it edited a decoded body; absent = as is) | `{ ok }` |
 | POST `/intercept/{id}/drop` | | `{ ok }` |
@@ -198,17 +287,30 @@ All under `/api`, JSON in and out, errors as `{ "error": "text" }` with a 4xx/5x
 | GET, PUT `/rules` | `ReplaceRule[]` | `ReplaceRule[]` |
 | POST `/send` | `{ target: Target, raw_b64, update_content_length (default true), http2 (default false), timeout_ms (default 30000), source? }` | `FlowDetail` |
 | GET, PUT `/repeater/tabs` | `[{ id, name, target, raw_b64, history: number[] }]` (opaque UI state, stored per project) | same |
-| POST `/intruder/attacks` | `{ name, target, template_b64, mode, payload_sets: string[][], concurrency (1-50, default 5), delay_ms, update_content_length }` | `Attack` |
+| POST `/intruder/attacks` | `{ name, target, template_b64, positions?: [number, number][], mode, payload_sets: string[][], concurrency (1-50, default 5), delay_ms, update_content_length, new_connection_per_request (default false) }` | `Attack` |
 | GET `/intruder/attacks` | | `Attack[]` |
+| GET `/intruder/attacks/{id}` | | `{ attack: Attack, setup: AttackSetup \| null, payloads_note: string \| null }`, see "Reopening an attack" |
 | GET `/intruder/attacks/{id}/results` | `after_n`, `limit` | `{ attack: Attack, results: AttackResult[] }` |
 | POST `/intruder/attacks/{id}/{pause,resume,stop}` | | `Attack` |
 | DELETE `/intruder/attacks/{id}` | | `{ ok }` |
 | GET `/ca.pem`, `/ca.der` | | the root certificate (never the key) |
 | POST `/browser/launch` | `{ url? }` | `{ ok, pid }` Chrome with its own profile, the proxy set, the CA trusted for that profile only |
-| GET, PUT `/settings` | `{ upstream_proxy, verify_upstream_tls, max_body_mb, intercept_skip_mime: string[] }` | same |
+| GET, PUT `/settings` | `{ upstream_proxy, verify_upstream_tls, max_body_mb, intercept_skip_mime: string[], max_proxy_connections (1-65536, default 512), client_idle_timeout_s (120), head_timeout_s (30), connect_timeout_s (15), response_timeout_s (120), body_idle_timeout_s (300) }` (the five timeouts are in seconds, 0 = no limit, see "Timeouts") | same |
 
-Intruder template: positions are marked with `§` pairs (UTF-8 `C2 A7`), as in
-`user=§name§&pass=§pw§`. Modes: sniper (one set, each position in turn), battering ram (one set,
+Intruder template: positions are given in one of two ways.
+
+- **By offset** (what a client should use): `positions` is a list of `[start, end]` pairs, byte
+  offsets into the decoded `template_b64`, 0-based, `end` exclusive. They are bytes of the request,
+  not characters or UTF-16 units. The list is in rising order and positions do not overlap: each
+  `start` is at or after the `end` before it, `start <= end <=` the template's length. Positions may
+  touch, and an empty one (`start == end`) inserts there. Anything else, an empty list included, is
+  a 400. The template is taken literally: the bytes `C2 A7` in it are data and are sent.
+- **By marker**, when `positions` is absent or `null`: each position is between a pair of `§` (UTF-8
+  `C2 A7`), as in `user=§name§&pass=§pw§`. The markers are not sent. Every `C2 A7` counts as a marker, so
+  a request that has one of its own cannot be written this way.
+
+The bytes `template[start..end]` are the original value, which sniper leaves in the positions it is
+not testing. Position i is the i-th in the list. Modes: sniper (one set, each position in turn), battering ram (one set,
 same payload in all positions), pitchfork (set i for position i, in step, stops at the shortest
 set), cluster bomb (every combination, last set varies fastest). Sniper and battering ram take
 exactly one payload set; the other two take one per position. Payloads go in raw (no encoding).
@@ -218,17 +320,48 @@ exactly one payload set; the other two take one per position. Payloads go in raw
 there is a body (or the method is POST/PUT/PATCH) and none exists, and never touches a request
 that has `Transfer-Encoding`. Nothing else in the request changes.
 
-Attacks store at most 1 MB of each response body.
+Attacks store at most 1 MB of each response body. The `ts` of an attack's flow is when that request
+was started.
+
+Connections of an attack: kept open and used for several requests (at most `concurrency` of them),
+but only between requests and responses that can be framed in one way; anything ambiguous gets a
+connection of its own. A kept connection that turns out to be dead before any answer is replaced and
+that request sent again, so a server may see it twice. `new_connection_per_request: true` opens
+one for every request and never repeats one: for request smuggling and other work on how a server
+treats connections, and for limits per connection. `/send` and MCP `send_request` always open their own.
+
+**Reopening an attack.** `GET /intruder/attacks/{id}` returns what the attack was started with:
+
+```ts
+type AttackSetup = {              // a valid body for POST /intruder/attacks once payload_sets is set
+  name: string; target: Target; mode: Attack["mode"];
+  template_b64: string;           // never with markers
+  positions: [number, number][];  // always there, also when the attack was started with markers
+  payload_sets: string[][] | null;
+  concurrency: number; delay_ms: number;
+  update_content_length: boolean; new_connection_per_request: boolean;
+};
+```
+
+- To repeat an attack, post `setup` back unchanged. It starts a new attack with a new id.
+- `payload_sets` is `null` when the payloads were more than 5 MiB (as JSON). `payloads_note` then says
+  so in words to show the user, and the user has to give payloads again: posting `null` is refused.
+  Otherwise `payloads_note` is `null`.
+- `setup` is `null` for an attack from before setups were stored. Its results are still there.
+- 404 when there is no such attack. The setup is deleted with the attack.
 
 Details of the history, intercept and settings routes:
 
 - `/flows`: `total` counts the flows matching the filters, ignoring `limit`, `before_id` and
   `after_id`. `host` and `mime` match exactly. `q` is a case-insensitive substring of method, URL,
   status, mime and comment; with `search_bodies=1` also of the decoded request and response.
+  One such search runs at a time. It is stopped when its client goes away and after 30 s, with a
+  503 that says so; a search that waits 10 s for another one also gets a 503.
   `in_scope` follows the current scope: changing the scope updates the stored flows.
 - Flags in queries take `1`/`0` or `true`/`false`. `DELETE /flows` takes `?ids=1,2` or
   `{ "ids": [1,2] }`.
-- `GET`/`PUT /intercept` also return `scope_only`. A forwarded `raw_b64` equal to the shown
+- `GET /intercept` includes messages, oldest first, until 16 MiB have been shown; the items after
+  that have `message: null` and are read with `GET /intercept/{id}`. A forwarded `raw_b64` equal to the shown
   message means "as is". An edited one is sent exactly as given (rule 5): the backend does not
   touch `Content-Length`, `Content-Encoding`, line endings or a missing blank line. The UI has
   already made those changes where the user asked for them. Not held: mimes in `intercept_skip_mime` (requests are judged by
@@ -236,25 +369,176 @@ Details of the history, intercept and settings routes:
 - A dropped message is answered to the client with a 502, and the flow's `error` says so.
 - `PUT /scope`, `/rules`, `/settings` replace the whole value; absent settings fields return to
   their defaults. A rule with `id` 0 or none gets one. Body rules see the decoded response body.
+  A response that decodes to more than 64 MiB, or cannot be decoded, skips them and reaches the
+  client byte for byte; the flow's `error` then starts with `note: `.
 - WebSocket fragments are recorded as one message; `permessage-deflate` is inflated for the
-  record only.
+  record only. Frames are relayed whole and untouched whatever is recorded of them.
+- `/flows/{id}/ws` ends an answer early once it holds 16 MiB of payload, so a short page is not
+  the last one: go on while `more` is true, with `after_id` = the last id received. One message in
+  full: `after_id=<its id - 1>&limit=1`.
+- Texts of a `Flow` (method, host, path, mime, error, comment) are cut to 4096 bytes in `/flows` and in
+  events, and then end in `…`. `/flows/{id}` has them whole.
+- Reads show everything recorded before them, unless the disk is more than 250 ms behind: then
+  they show what is there and events bring the rest. `/flows/{id}` waits when the flow is not
+  complete yet. Comments, highlights, rules and settings are written ahead of queued traffic;
+  `DELETE /flows` and `PUT /scope` act on it too, so they wait for it (seconds at most).
 
 ## Events
 
 `GET /api/events` upgrades to a WebSocket. Server to client, one JSON object per text frame:
 
-```json
-{ "type": "flow.new" | "flow.update", "flow": Flow }
-{ "type": "flows.cleared" }
-{ "type": "ws.message", "message": WsMessage }
-{ "type": "intercept.changed", "enabled": true, "responses": false, "queue": [InterceptItem summaries without message] }
-{ "type": "intruder.progress", "attack": Attack, "result": AttackResult | null }
-{ "type": "scope.changed" | "rules.changed" | "settings.changed" }
+```ts
+{ type: "flow.new" | "flow.update"; flow: Flow }
+{ type: "flows.cleared" }
+{ type: "ws.message"; message: WsMessage }        // data_b64: at most the first 4096 bytes
+{ type: "ws.more"; flow_id: number }
+{ type: "intercept.changed"; enabled: boolean; responses: boolean; scope_only: boolean;
+  seq: number; queued: number; passed: number;
+  added: { id: number; flow_id: number; kind: "request" | "response"; summary: Flow } | null;
+  removed: number[] }
+{ type: "intruder.progress"; attack: Attack; result: AttackResult | null }
+{ type: "scope.changed" | "rules.changed" | "settings.changed" }
 ```
 
-Events are flushed at most every 50 ms, updates to one flow collapsing into the latest, so a busy
-page does not flood the UI. `flows.cleared` follows any deletion (reload the list). A subscriber
-that falls too far behind is disconnected, and should reconnect and reload.
+Events are flushed at most every 50 ms (sooner when 1 MiB is waiting), updates to one flow
+collapsing into the latest, so a busy page does not flood the UI. An event is sent after what it
+announces was committed, in order. `flows.cleared` follows any deletion (reload the list).
+Events carry previews, never bodies. In `intruder.progress` the payloads of a result are cut (ending in
+`…`) so that together they stay within 4096 bytes; the results route has them whole.
+
+**`ws.message`** has the start of the payload. The whole recorded payload is there when the
+decoded `data_b64` is `stored` bytes long; otherwise read it with
+`GET /flows/{id}/ws?after_id=<id - 1>&limit=1` when it is wanted.
+
+**`ws.more`**: messages of this flow were recorded and not announced one by one, because more than
+256 messages or 512 KiB of previews came within 100 ms (all WebSockets together). On this event
+fetch `/flows/{flow_id}/ws` after the last id held, until `more` is false, and put `ws.message`
+events that arrive meanwhile after what was fetched, skipping ids already there. Handle events in
+order: messages after a `ws.more` must not be appended before that fetch, or there is a gap.
+
+**`intercept.changed`** is one step, not the queue: at most one item in `added`, the ids that left in
+`removed`. Applying it to an `InterceptState` with `seq` S:
+
+- event `seq` = S + 1: add `added` at the end, take out `removed`, copy the other fields.
+- event `seq` = S: only `passed` moved, copy it.
+- event `seq` < S: already in the state, ignore it.
+- event `seq` > S + 1: a step is missing, load `GET /intercept`.
+
+Steps that arrive while `GET /intercept` runs are kept and applied to its answer by the same rules.
+The message of an added item comes from `GET /intercept/{id}` when it is opened.
+
+**Falling behind.** A subscriber is disconnected when more than 4 MiB of events wait for it (close code
+4008, reason "events were lost: reload") or when it does not accept an event for 5 s (the connection
+is cut, no close frame can reach it). It should reconnect and reload everything it shows. At
+most 32 subscribers are connected; the next one gets a 503. A subscriber may send messages of up to
+4 KiB; they are ignored.
+
+## Limits
+
+What a page or a server can make Hermes hold or store, and what happens at the limit. Traffic is
+always relayed whole; only the record is cut, and says so.
+
+| What | Limit | Then |
+|---|---|---|
+| Waiting to be written to disk | 64 MiB | a proxied request waits before it is sent, a response before it is passed on; other connections go on |
+| The same, for WebSocket messages | 16 MiB in the whole queue | that WebSocket is relayed no faster than it is written; plain requests go on |
+| The same, hard limit | 256 MiB | bodies are left out, the message is `truncated`, one warning in the log |
+| One WebSocket message | 1 MiB recorded | the rest is counted: `stored` < `len` |
+| One WebSocket connection | 64 MiB recorded (each message counts 128 bytes extra), or 1 GiB inflated | a `notice` message, nothing more is recorded, relayed as before; at the end a second `notice` with the bytes not recorded |
+| Compressed WebSocket messages recorded at more than 32 times their wire size | 1 GiB of excess, all connections since the start | such a message is recorded up to 32 times its wire size |
+| Held messages | 500, or 64 MiB (a single larger one is held) | new ones pass as if intercept were off; `passed` counts them |
+| Messages in `GET /intercept` | 16 MiB shown | `message: null` |
+| Payload in `GET /flows/{id}/ws` | 16 MiB per answer | `more: true` |
+| Events waiting for one subscriber | 4 MiB, 5 s | disconnected |
+
+## Framing, timeouts and Hermes' own answers
+
+The proxy must never give bytes to the wrong request or host, must hang on nobody, and must send
+what the user edited. The full reasoning is at the top of `src/proxy/h1.rs`.
+
+### Where a message ends
+
+Heads are forwarded byte for byte; bodies are read by Hermes' own view of where they end, so
+that view must never differ from what a peer makes of the same bytes.
+
+1. One reading, the most lenient: framing headers are found the way the most forgiving peer
+   would find them (a line ends at CRLF, bare LF or bare CR; whitespace around a name and folded
+   lines count). No peer sees a `Content-Length` or a `chunked` that Hermes missed.
+2. Odd framing is forwarded unchanged and no connection is reused after it. Odd means: a bare LF
+   or CR, a folded line, a name not directly before its colon, a line without a colon, a
+   `Transfer-Encoding` that is not the one word `chunked`, or a `Transfer-Encoding` beside a
+   `Content-Length`. An odd request goes out as it came (`chunked` is taken over a length, a
+   length over nothing), one response is read, then both connections are closed. An odd response
+   is delivered by the reading that ends first, then the client connection is closed. A response
+   read until the server closes always closes the client connection.
+3. Refused, because no reading is safe: a `Content-Length` that is not plain digits or two that
+   differ; a chunked body that is not well formed (Hermes decodes chunks, so it cannot pass
+   malformed ones on); a response with a length beside a `chunked` that not every client would
+   read as chunked; a 101 to a request that asked for no upgrade. To send such things on purpose,
+   edit the request in Intercept or use Repeater: both write raw bytes.
+
+A status line counts only with a code of exactly three digits. A client that closes its sending
+side after a request still gets the response (a half-close is not "gone"). The exception is a
+request held in Intercept from a keep-alive client: there the end of input means the client left,
+and the item leaves the queue.
+
+Only GET, HEAD, OPTIONS and TRACE are sent a second time when a reused server connection dies,
+and only once. A reused connection is checked for a close before anything is written; if another
+method fails after that, the answer is a 502 that says the request was not sent again.
+
+### Intercept forward
+
+An edited message is written exactly as given: no header added or corrected, no line ending
+changed, no transfer coding applied whatever the head says, and it is stored as given. (With an
+upstream proxy, a plain HTTP request line is still made absolute-form, which that proxy needs.)
+Hermes reads the result the lenient way only to decide what happens next: unless it is plainly
+framed (clean head, body exactly as long as the head says), the connection it went to is closed
+after the exchange. Over HTTP/2 the head is turned into fields, and one that cannot be is left
+out (response) or fails the flow (request).
+
+The editors do the framing before they send. The UI updates `Content-Length` and removes
+`Content-Encoding` from a body it showed decoded. The MCP tool `intercept_forward` does the same
+for text given as `raw`: CRLF in a head written with bare line ends, `Content-Length` for the
+body as written, `Content-Length` in place of `Transfer-Encoding: chunked` unless the body was
+written in chunks, no `Content-Encoding` on a body that was shown decoded. `raw_b64` is sent byte
+for byte.
+
+### Timeouts
+
+Settings, in seconds, 0 for none. Each ends the wait with a flow whose `error` is
+`timed out <doing what> (limit N s)`.
+
+| Setting | Default | The wait it limits | Then |
+|---|---|---|---|
+| `head_timeout_s` | 30 | a new connection's first bytes, a request head once begun, a TLS handshake with the client, an HTTP/2 connection that never carried a request | 408, or closed if nothing was said |
+| `client_idle_timeout_s` | 120 | the next request on a kept connection (HTTP/2: with no stream under way) | closed |
+| `connect_timeout_s` | 15 | each of: TCP connect, the upstream proxy's answer to CONNECT, the TLS handshake with the server | 504 |
+| `response_timeout_s` | 120 | the response head, counted from the end of the upload | 504 |
+| `body_idle_timeout_s` | 300 | silence in a body in either direction, and a peer that stops reading (time between pieces, not the total) | 408 for a request body; a response under way is cut and the flow fails |
+
+The same limits hold over HTTP/2, per stream: giving up resets the stream and leaves the
+connection to the others. Upgraded connections (WebSocket) and tunnels to hosts that are not
+intercepted have no idle limit once they carry data.
+
+The app listener (UI, API, MCP) closes a connection that sends nothing for `head_timeout_s`, and
+one that is idle between requests or stops part way through a request head for
+`client_idle_timeout_s`. A request being answered is never timed, however long the answer takes,
+and neither is a WebSocket (`/api/events`).
+
+### Hermes' own answers
+
+Every answer Hermes makes itself has `X-Hermes-Error: 1` and a `text/plain` body starting with
+`Hermes: `, and the flow, where there is one, carries the reason in `error`.
+
+| Status | When |
+|---|---|
+| 400 | request framing that cannot be read: an unreadable `Content-Length`, malformed chunks, a body that cannot be read |
+| 403 | the target is one of Hermes' own listeners (also behind an upstream proxy, also by another name for this machine) |
+| 408 | the client stalled in a request head or body |
+| 431 | a request head over 256 KiB |
+| 502 | connecting failed, the server closed without a response, the response was refused (rule 3 above), dropped in Intercept, or the request was not sent a second time |
+| 503 | over `max_proxy_connections` |
+| 504 | connecting, or the wait for the response head, timed out |
 
 ## MCP
 

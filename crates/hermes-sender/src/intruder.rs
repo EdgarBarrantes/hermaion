@@ -1,7 +1,8 @@
 //! Pure intruder engine: template parsing and lazy request generation.
 //!
-//! Positions are delimited by `§` pairs (UTF-8 `C2 A7`); payloads are inserted byte for byte
-//! (no URL or other encoding). A literal `§` cannot appear in a template.
+//! Positions are given as byte offsets ([`Template::from_positions`]) or delimited by `§` pairs
+//! (UTF-8 `C2 A7`, [`Template::parse`]; a literal `§` cannot appear in such a template).
+//! Payloads are inserted byte for byte (no URL or other encoding).
 //!
 //! Order of requests:
 //! * sniper: position 1 with every payload, then position 2, and so on. Other positions keep
@@ -28,8 +29,19 @@ pub enum AttackMode {
 pub enum AttackError {
     #[error("unbalanced § marker at byte {offset}")]
     Unbalanced { offset: usize },
-    #[error("the template has no § positions")]
+    #[error("the template has no positions")]
     NoPositions,
+    #[error(
+        "position {} ({start}..{end}) is not valid: positions must be in rising order, not \
+         overlap, and lie within the template's {len} bytes", index + 1
+    )]
+    BadPosition {
+        /// 0-based.
+        index: usize,
+        start: usize,
+        end: usize,
+        len: usize,
+    },
     #[error("expected {expected} payload set(s), got {got}")]
     SetCount { expected: usize, got: usize },
     #[error("the number of requests does not fit in 64 bits")]
@@ -75,6 +87,50 @@ impl Template {
             literals,
             originals,
         })
+    }
+
+    /// Positions as `(start, end)` byte offsets, `end` exclusive, in rising order and not
+    /// overlapping. They may touch and may be empty. The bytes are taken as they are: a `§` in
+    /// them is data. No positions at all is an error of [`Requests::new`], as with `parse`.
+    pub fn from_positions(
+        template: &[u8],
+        positions: &[(usize, usize)],
+    ) -> Result<Self, AttackError> {
+        let mut literals = Vec::with_capacity(positions.len() + 1);
+        let mut originals = Vec::with_capacity(positions.len());
+        let mut last = 0;
+        for (index, &(start, end)) in positions.iter().enumerate() {
+            if start < last || end < start || end > template.len() {
+                return Err(AttackError::BadPosition {
+                    index,
+                    start,
+                    end,
+                    len: template.len(),
+                });
+            }
+            literals.push(template[last..start].to_vec());
+            originals.push(template[start..end].to_vec());
+            last = end;
+        }
+        literals.push(template[last..].to_vec());
+        Ok(Template {
+            literals,
+            originals,
+        })
+    }
+
+    /// Where the positions are in [`baseline`](Self::baseline): what `from_positions` takes.
+    pub fn ranges(&self) -> Vec<(usize, usize)> {
+        let mut at = 0;
+        self.literals
+            .iter()
+            .zip(&self.originals)
+            .map(|(literal, original)| {
+                let start = at + literal.len();
+                at = start + original.len();
+                (start, at)
+            })
+            .collect()
     }
 
     pub fn positions(&self) -> usize {

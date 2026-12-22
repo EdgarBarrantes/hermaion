@@ -7,6 +7,23 @@ use futures_util::StreamExt;
 use reqwest::{Method, Version};
 use serde_json::{Value, json};
 
+/// A message with its body framed by a `content-length` that is right, and no codings.
+fn with_length(message: &str) -> String {
+    let (head, body) = message.split_once("\r\n\r\n").unwrap();
+    let mut lines: Vec<String> = head
+        .split("\r\n")
+        .filter(|l| {
+            let l = l.to_ascii_lowercase();
+            !["content-length:", "content-encoding:", "transfer-encoding:"]
+                .iter()
+                .any(|name| l.starts_with(name))
+        })
+        .map(String::from)
+        .collect();
+    lines.push(format!("content-length: {}", body.len()));
+    format!("{}\r\n\r\n{body}", lines.join("\r\n"))
+}
+
 #[tokio::test]
 async fn intercept_request_forward_edit_drop() {
     let env = start().await;
@@ -36,11 +53,13 @@ async fn intercept_request_forward_edit_drop() {
 
     let pending = send("/before");
     let item = env.held(1).await.remove(0);
-    // What an editor that only knows LF would send back, with a longer body.
-    let edited = raw(&item["message"])
-        .replace("/before", "/after")
-        .replace("\r\n", "\n")
-        .replace("original", "changed by hand");
+    // An edit goes out exactly as given, so the editor states the new length itself, as
+    // the UI does with "Update Content-Length" on.
+    let edited = with_length(
+        &raw(&item["message"])
+            .replace("/before", "/after")
+            .replace("original", "changed by hand"),
+    );
     env.post(
         &format!("/intercept/{}/forward", item["id"]),
         json!({"raw_b64": b64(&edited)}),
@@ -52,10 +71,8 @@ async fn intercept_request_forward_edit_drop() {
     );
     let f = env.flow("/after").await;
     assert_eq!(f["edited"], true);
-    assert!(
-        raw(&f["request"]).contains("ontent-length: 15")
-            || raw(&f["request"]).contains("ontent-Length: 15")
-    );
+    assert!(raw(&f["request"]).contains("ontent-length: 15\r\n"));
+    assert_eq!(raw(&f["request"]), edited);
     assert!(raw(&f["original_request"]).starts_with("POST /before "));
     assert!(raw(&f["original_request"]).ends_with("original"));
 
@@ -110,7 +127,10 @@ async fn intercept_responses_and_h2() {
         let item = env.held(1).await.remove(0);
         assert_eq!(item["kind"], "response");
         assert!(raw(&item["message"]).ends_with(GZIP_TEXT));
-        let edited = raw(&item["message"]).replace("quick brown", "slow green");
+        // The body was shown decoded and de-chunked, and the edit is sent as given: the
+        // editor takes the codings out of the head and states the length, as the UI does.
+        assert_eq!(item["message"]["decoded"], true);
+        let edited = with_length(&raw(&item["message"]).replace("quick brown", "slow green"));
         forward(&item, json!({"raw_b64": b64(&edited)})).await;
         let (status, got_version, text) = pending.await.unwrap();
         assert_eq!((status, got_version), (200, version));
@@ -356,7 +376,14 @@ async fn app_listener_refuses_web_pages() {
         format!("[::1]:{port}"),
     ] {
         assert_eq!(
-            status(&ask("GET", "/api/status", format!("Host: {host}\r\n")).await),
+            status(
+                &ask(
+                    "GET",
+                    "/api/status",
+                    format!("Host: {host}\r\nX-Hermes: 1\r\n")
+                )
+                .await
+            ),
             200,
             "{host}"
         );
@@ -383,7 +410,7 @@ async fn app_listener_refuses_web_pages() {
     let r = ask(
         "GET",
         "/api/flows",
-        format!("{ours}Origin: http://localhost:{port}\r\n"),
+        format!("{ours}Origin: http://localhost:{port}\r\nX-Hermes: 1\r\n"),
     )
     .await;
     assert_eq!(status(&r), 200);
@@ -401,13 +428,48 @@ async fn app_listener_refuses_web_pages() {
         status(&ask("DELETE", "/api/flows", format!("{ours}X-Hermes: 1\r\n")).await),
         200
     );
+    assert_eq!(status(&ask("POST", "/api/send", ours.clone()).await), 403);
+    // Past the guard, and refused only for having no JSON body.
     assert_eq!(
         status(&ask("POST", "/api/send", format!("{ours}X-Hermes: 1\r\n")).await),
-        501
+        415
     );
-    assert_eq!(status(&ask("POST", "/mcp", ours.clone()).await), 501);
-    assert_eq!(status(&ask("GET", "/api/nothing", ours.clone()).await), 404);
+    assert_eq!(status(&ask("POST", "/mcp", ours.clone()).await), 415);
+    assert_eq!(
+        status(&ask("GET", "/api/nothing", format!("{ours}X-Hermes: 1\r\n")).await),
+        404
+    );
     assert_eq!(status(&ask("GET", "/", ours.clone()).await), 200);
+    // Every active route has the same defence: foreign Host, foreign Origin, missing X-Hermes.
+    for (method, path) in [
+        ("POST", "/api/send"),
+        ("PUT", "/api/repeater/tabs"),
+        ("POST", "/api/intruder/attacks"),
+        ("POST", "/api/intruder/attacks/1/pause"),
+        ("POST", "/api/intruder/attacks/1/resume"),
+        ("POST", "/api/intruder/attacks/1/stop"),
+        ("DELETE", "/api/intruder/attacks/1"),
+        ("POST", "/api/browser/launch"),
+    ] {
+        for headers in [
+            format!("Host: evil.test:{port}\r\nX-Hermes: 1\r\n"),
+            format!("{ours}Origin: http://evil.test\r\nX-Hermes: 1\r\n"),
+            ours.clone(),
+        ] {
+            assert_eq!(
+                status(&ask(method, path, headers.clone()).await),
+                403,
+                "{path} {headers}"
+            );
+        }
+    }
+    let r = ask(
+        "POST",
+        "/mcp",
+        format!("{ours}Origin: http://evil.test\r\n"),
+    )
+    .await;
+    assert_eq!(status(&r), 403);
     // Path tricks only ever reach the UI's own files.
     assert!(
         !ask("GET", "/../../../etc/passwd", ours.clone())
@@ -438,7 +500,7 @@ async fn proxy_refuses_its_own_listeners() {
                 &format!("GET http://{host}:{port}/api/status HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n"),
             )
             .await;
-            assert!(r.starts_with("HTTP/1.1 502"), "{host}:{port} {r}");
+            assert!(r.starts_with("HTTP/1.1 403"), "{host}:{port} {r}");
             assert!(!r.contains("ca_sha256"));
             let r = roundtrip(
                 env.proxy,

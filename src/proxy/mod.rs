@@ -10,34 +10,93 @@ mod ws;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Semaphore, watch};
+use tokio::task::JoinSet;
 use tokio_rustls::LazyConfigAcceptor;
 
 use crate::app::App;
 use crate::exchange::Exchange;
+use crate::listen::{self, Throttle};
 use h1::{ClientReader, ClientWriter, Next, Tunnel, Upstream};
 use upstream::{Alpn, Io};
 
-pub async fn run(app: Arc<App>, listener: TcpListener) {
+/// How long exchanges under way may take to finish when Hermes stops.
+const GRACE: Duration = Duration::from_secs(2);
+
+/// Accept until `stop` is signalled, within the connection budget; then give exchanges under
+/// way a moment and end every connection.
+pub async fn run(app: Arc<App>, listener: TcpListener, mut stop: watch::Receiver<bool>) {
+    let ceiling = listen::proxy_ceiling(listen::raise_descriptor_limit());
+    let configured = app.settings().max_proxy_connections as usize;
+    if ceiling < configured {
+        tracing::warn!(
+            "the limit on open files allows {ceiling} proxy connections, not {configured}"
+        );
+    }
+    let open = Arc::new(AtomicUsize::new(0));
+    let refusals = Arc::new(Semaphore::new(listen::REFUSALS));
+    let (accept_log, full_log) = (Throttle::default(), Throttle::default());
+    let mut tasks = JoinSet::new();
     loop {
-        match listener.accept().await {
-            Ok((tcp, _)) => {
-                let app = app.clone();
-                // A task per connection: a panic ends that connection only.
-                tokio::spawn(async move {
-                    if let Err(e) = handle(app, tcp).await {
-                        tracing::debug!("proxy connection: {e}");
-                    }
+        let (tcp, peer) = tokio::select! {
+            Ok(()) = stop.changed() => break,
+            Some(_) = tasks.join_next() => continue,
+            accepted = listen::accept(&listener, &accept_log) => accepted,
+        };
+        let limit = ceiling.min(app.settings().max_proxy_connections as usize);
+        if open.load(Ordering::Relaxed) >= limit {
+            if full_log.ready() {
+                tracing::warn!("proxy connection limit ({limit}) reached: refusing more");
+            }
+            if let Ok(permit) = refusals.clone().try_acquire_owned() {
+                tasks.spawn(async move {
+                    let message = format!("too many connections (the limit is {limit})");
+                    listen::refuse(tcp, message).await;
+                    drop(permit);
                 });
             }
-            Err(e) => {
-                tracing::warn!("accept: {e}");
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            }
+            continue;
         }
+        let app = app.clone();
+        let counted = Open::new(&open);
+        // A client from the network gets less: it may not reach this machine through us.
+        let remote = !peer.ip().to_canonical().is_loopback();
+        // A task per connection: a panic ends that connection only.
+        tasks.spawn(upstream::for_client(remote, async move {
+            let _counted = counted;
+            if let Err(e) = handle(app, tcp).await {
+                tracing::debug!("proxy connection: {e}");
+            }
+        }));
+    }
+    drop(listener);
+    let deadline = Instant::now() + GRACE;
+    while app.in_flight.load(Ordering::Relaxed) > 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Ending the tasks records what their exchanges had got to.
+    tasks.shutdown().await;
+}
+
+/// Counts one open connection for as long as it lives.
+struct Open(Arc<AtomicUsize>);
+
+impl Open {
+    fn new(count: &Arc<AtomicUsize>) -> Open {
+        count.fetch_add(1, Ordering::Relaxed);
+        Open(count.clone())
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -118,7 +177,9 @@ async fn connect(
     let Some((host, port)) = upstream::split_authority(&authority, Some(443)) else {
         return h1::reply(&mut w, "400 Bad Request", "bad CONNECT authority", true).await;
     };
-    let dialed = match upstream::dial(&app, &host, port, true).await {
+    let limits = h1::Limits::of(&app);
+    let dial = upstream::dial(&app, &host, port, true);
+    let dialed = match h1::within(limits.connect, "connecting to the server", dial).await {
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
             return h1::reply(&mut w, "403 Forbidden", &e.to_string(), true).await;
         }
@@ -134,7 +195,15 @@ async fn connect(
     let mut kind = classify(&prefix);
     let mut chunk = [0u8; 4096];
     let mut server_first = false;
+    // A tunnel nobody speaks in is closed like any other silent connection.
+    let deadline = limits.head.map(|d| tokio::time::Instant::now() + d);
     while kind == Payload::Unknown && !server_first {
+        let silent = async {
+            match deadline {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
         let watch = async {
             match &dialed {
                 // A server that talks first (SSH, SMTP...) means a plain tunnel.
@@ -157,6 +226,7 @@ async fn connect(
                 kind = classify(&prefix);
             }
             () = watch => server_first = true,
+            () = silent => return Ok(()),
         }
     }
     let mut client = Rewind {
@@ -198,7 +268,10 @@ async fn intercept_tls(
     port: u16,
     dialed: Option<upstream::Dialed>,
 ) -> io::Result<()> {
-    let start = LazyConfigAcceptor::new(rustls::server::Acceptor::default(), client).await?;
+    let limit = h1::Limits::of(&app).head;
+    const HANDSHAKE: &str = "in the TLS handshake with the client";
+    let hello = LazyConfigAcceptor::new(rustls::server::Acceptor::default(), client);
+    let start = h1::within(limit, HANDSHAKE, hello).await?;
     let hello = start.client_hello();
     let sni = hello.server_name().map(str::to_string);
     let offered: Vec<Vec<u8>> = hello
@@ -223,11 +296,12 @@ async fn intercept_tls(
     }
     let offer_h2 = server.as_ref().is_some_and(|s| s.2);
 
-    let config = app
-        .ca
-        .server_config(&name, offer_h2)
-        .map_err(io::Error::other)?;
-    let tls = match start.into_stream(config).await {
+    // A name no certificate is made for gets an alert, and the flow says why.
+    let (config, refusal) = match app.ca.server_config(&name, offer_h2) {
+        Ok(config) => (config, None),
+        Err(e) => (app.ca.refusing_config(), Some(e.to_string())),
+    };
+    let tls = match h1::within(limit, HANDSHAKE, start.into_stream(config)).await {
         Ok(tls) => tls,
         Err(e) => {
             let head = format!(
@@ -235,9 +309,9 @@ async fn intercept_tls(
                 upstream::authority(&host, port, 0)
             );
             let mut ex = Exchange::new(app, "proxy", "https", &host, port, head.as_bytes());
-            ex.fail(format!(
-                "TLS handshake with the client failed (is the Hermes CA trusted?): {e}"
-            ));
+            ex.fail(refusal.unwrap_or_else(|| {
+                format!("TLS handshake with the client failed (is the Hermes CA trusted?): {e}")
+            }));
             return Ok(());
         }
     };

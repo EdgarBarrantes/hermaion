@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api } from '../lib/api';
   import { duration, size, statusClass, time } from '../lib/format';
-  import { editableBytes, flowUrl } from '../lib/http';
+  import { editableBytes, flowUrl, isCut } from '../lib/http';
   import { toCurl } from '../lib/curl';
   import type { SortKey } from '../lib/flowstore';
   import type { Flow, Highlight } from '../lib/types';
@@ -73,9 +73,18 @@
       hist.version++;
     }
   }
-  async function comment(f: Flow) {
+  /** The row with nothing cut, for actions that use its texts. */
+  const whole = async (f: Flow): Promise<Flow | undefined> => (isCut(f) ? attempt(api.flow(f.id)) : f);
+  async function comment(row: Flow) {
+    const ids = targets(row);
+    const f = await whole(row);
+    if (!f) return;
     const text = await ask(`Comment on request ${f.id}`, f.comment);
-    if (text !== null) annotate(targets(f), { comment: text });
+    if (text !== null) annotate(ids, { comment: text });
+  }
+  async function copyUrl(row: Flow) {
+    const f = await whole(row);
+    if (f) copy(flowUrl(f), 'the URL');
   }
   async function remove(ids: number[]) {
     if (await attempt(api.deleteFlows(ids))) removeLocal(ids);
@@ -90,9 +99,10 @@
     if (d.request.truncated) toast('The stored body is truncated, so this command is incomplete.', true);
     copy(toCurl(editableBytes(d.request), d), 'as curl');
   }
-  async function addToScope(f: Flow) {
-    const scope = await attempt(api.scope());
-    if (!scope) return;
+  async function addToScope(row: Flow) {
+    const f = await whole(row);
+    const scope = f && (await attempt(api.scope()));
+    if (!f || !scope) return;
     scope.include.push({ enabled: true, scheme: 'any', host: f.host, port: null, path_prefix: '' });
     if (await attempt(api.setScope(scope))) toast(`${f.host} is now in scope`);
   }
@@ -106,7 +116,7 @@
       { label: 'Send to Intruder', key: 'i', run: () => sendToIntruder(f.id) },
       'sep',
       { label: `Add ${f.host} to scope`, run: () => addToScope(f) },
-      { label: 'Copy URL', key: 'u', run: () => copy(flowUrl(f), 'the URL') },
+      { label: 'Copy URL', key: 'u', run: () => copyUrl(f) },
       { label: 'Copy as curl', run: () => copyCurl(f) },
       'sep',
       { label: 'Comment', key: 'c', run: () => comment(f) },
@@ -147,7 +157,7 @@
     if (e.key === 'r') sendToRepeater(f.id);
     else if (e.key === 'i') sendToIntruder(f.id);
     else if (e.key === 'c') comment(f);
-    else if (e.key === 'u') copy(flowUrl(f), 'the URL');
+    else if (e.key === 'u') copyUrl(f);
     else if (e.key === 'Delete') remove(targets(f));
     else if (/^[0-6]$/.test(e.key) && e.shiftKey === false) annotate(targets(f), { highlight: COLOURS[Number(e.key) - 1] ?? null });
     else if (e.key === 'Enter' || e.key === 'm') menu({ x: 240, y: 120 }, f);

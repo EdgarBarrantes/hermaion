@@ -53,6 +53,10 @@ pub fn status_code(head: &[u8]) -> Option<u16> {
         .split(|&b| b == b' ')
         .filter(|s| !s.is_empty())
         .nth(1)?;
+    // Three digits and nothing else: `+200` or `2000` is not a status every reader agrees on.
+    if code.len() != 3 || !code.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
     std::str::from_utf8(code).ok()?.parse().ok()
 }
 
@@ -149,8 +153,128 @@ pub fn with_request_line(head: &[u8], target: &str, version: Option<&str>) -> Ve
     out
 }
 
-/// Parse a message a user edited: split head from body and, if the editor turned every CRLF
-/// into LF, put the CRLFs back in the head.
+/// The length a head announces.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Length {
+    None,
+    One(u64),
+    /// Not a plain decimal number.
+    Invalid,
+    /// Several that differ.
+    Conflict,
+}
+
+/// What a head says about where its message ends, read as leniently as any peer might:
+/// see the framing rule at the top of `h1.rs`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Scan {
+    /// `Transfer-Encoding` lines found.
+    pub te_lines: u32,
+    /// One of them lists `chunked`.
+    pub chunked: bool,
+    /// Each of them is exactly `chunked`.
+    pub te_plain: bool,
+    pub length: Length,
+    /// Something a strict reader and a lenient one take differently: a bare LF or CR, a
+    /// line that starts with whitespace, a name that is not a plain token directly before
+    /// its colon, a line without a colon, or no blank line at the end.
+    pub odd: bool,
+}
+
+fn is_token(name: &[u8]) -> bool {
+    !name.is_empty()
+        && name
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b))
+}
+
+/// Find the framing headers the way the most lenient reader would: lines end at CRLF, at a
+/// bare LF and at a bare CR; whitespace and control bytes around a name do not hide it; a
+/// folded line counts as a header of its own.
+pub fn scan(head: &[u8]) -> Scan {
+    let mut s = Scan {
+        te_lines: 0,
+        chunked: false,
+        te_plain: true,
+        length: Length::None,
+        odd: false,
+    };
+    let mut rest = head;
+    let mut first = true;
+    let mut ended = false;
+    while !rest.is_empty() {
+        let line = match memchr::memchr2(b'\r', b'\n', rest) {
+            None => {
+                s.odd = true;
+                std::mem::take(&mut rest)
+            }
+            Some(i) => {
+                let crlf = rest[i] == b'\r' && rest.get(i + 1) == Some(&b'\n');
+                s.odd |= !crlf;
+                let line = &rest[..i];
+                rest = &rest[i + if crlf { 2 } else { 1 }..];
+                line
+            }
+        };
+        if std::mem::take(&mut first) {
+            continue;
+        }
+        if line.is_empty() {
+            ended = true;
+            break;
+        }
+        let Some(colon) = memchr::memchr(b':', line) else {
+            s.odd = true;
+            continue;
+        };
+        let name = &line[..colon];
+        s.odd |= !is_token(name);
+        let mut bare = name;
+        while let [b, tail @ ..] = bare
+            && *b <= b' '
+        {
+            bare = tail;
+        }
+        while let [start @ .., b] = bare
+            && *b <= b' '
+        {
+            bare = start;
+        }
+        let value = trim(&line[colon + 1..]);
+        if bare.eq_ignore_ascii_case(b"transfer-encoding") {
+            s.te_lines += 1;
+            s.te_plain &= value.eq_ignore_ascii_case(b"chunked");
+            s.chunked |= value
+                .split(|&b| b == b',')
+                .any(|t| trim(t).eq_ignore_ascii_case(b"chunked"));
+        } else if bare.eq_ignore_ascii_case(b"content-length") {
+            let n = (!value.is_empty() && value.iter().all(u8::is_ascii_digit))
+                .then(|| std::str::from_utf8(value).ok()?.parse::<u64>().ok())
+                .flatten();
+            s.length = match (s.length, n) {
+                (Length::Invalid, _) | (_, None) => Length::Invalid,
+                (Length::None, Some(n)) => Length::One(n),
+                (Length::One(m), Some(n)) if m == n => Length::One(n),
+                _ => Length::Conflict,
+            };
+        }
+    }
+    s.odd |= !ended || !rest.is_empty();
+    s
+}
+
+/// Split a message the user edited into head and body without changing a byte: the head
+/// ends after the first blank line, and without one the whole message is head.
+pub fn split_as_given(raw: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    match end_of_head(raw, 0) {
+        Some(end) => (raw[..end].to_vec(), raw[end..].to_vec()),
+        None => (raw.to_vec(), Vec::new()),
+    }
+}
+
+/// For text typed by a model (the MCP tools): split head from body and, if every CRLF was
+/// typed as LF, put the CRLFs back in the head. Never used on a message forwarded from
+/// Intercept, which goes out as given (`split_as_given`).
 pub fn split_edited(raw: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let (mut head, body) = match end_of_head(raw, 0) {
         Some(end) => (raw[..end].to_vec(), raw[end..].to_vec()),
@@ -201,5 +325,79 @@ mod tests {
         let (h, b) = split_edited(b"GET / HTTP/1.1\nHost: y\n\nbody\n");
         assert_eq!(h, b"GET / HTTP/1.1\r\nHost: y\r\n\r\n");
         assert_eq!(b, b"body\n");
+    }
+
+    #[test]
+    fn edited_bytes_are_split_and_never_changed() {
+        for raw in [
+            &b"GET / HTTP/1.1\nHost: y\n\nbody\n"[..],
+            b"GET / HTTP/1.1\r\nHost: y",
+            b"GET / HTTP/1.1\nHost: y\n",
+            b"POST / HTTP/1.1\r\nContent-Length: 1\nTransfer-Encoding: gzip\r\n\r\nabc",
+            b"",
+        ] {
+            let (h, b) = split_as_given(raw);
+            assert_eq!([&h[..], &b[..]].concat(), raw);
+        }
+        assert_eq!(split_as_given(b"A\n\nb").1, b"b");
+        assert_eq!(split_as_given(b"A\nB: c").1, b"");
+    }
+
+    #[test]
+    fn status_is_three_digits() {
+        assert_eq!(status_code(b"HTTP/1.1 200 OK\r\n\r\n"), Some(200));
+        assert_eq!(status_code(b"HTTP/1.1  204\r\n\r\n"), Some(204));
+        for bad in ["+200", "2000", "20", "0", "65536", "2e2", ""] {
+            assert_eq!(
+                status_code(format!("HTTP/1.1 {bad} x\r\n\r\n").as_bytes()),
+                None
+            );
+        }
+    }
+
+    fn scanned(headers: &str) -> Scan {
+        scan(format!("GET / HTTP/1.1\r\n{headers}\r\n\r\n").as_bytes())
+    }
+
+    #[test]
+    fn scan_reads_framing_headers_leniently_and_says_when_it_had_to() {
+        let s = scanned("Host: x\r\nContent-Length: 5");
+        assert_eq!((s.length, s.te_lines, s.odd), (Length::One(5), 0, false));
+        let s = scanned("Transfer-Encoding: Chunked");
+        assert!(s.chunked && s.te_plain && !s.odd && s.te_lines == 1);
+        let s = scanned("Transfer-Encoding: gzip, chunked");
+        assert!(s.chunked && !s.te_plain && !s.odd);
+        let s = scanned("Transfer-Encoding: xchunked");
+        assert!(!s.chunked && !s.te_plain);
+        // Hidden from a strict reader, found here, and flagged.
+        for hidden in [
+            "Content-Length : 5",
+            "X: a\r\n Content-Length: 5",
+            "X: a\nContent-Length: 5",
+            "X: a\rContent-Length: 5",
+            "\tContent-Length\t: 5",
+            "Content-Length\x00: 5",
+        ] {
+            let s = scanned(hidden);
+            assert_eq!((s.length, s.odd), (Length::One(5), true), "{hidden:?}");
+        }
+        for (value, expect) in [
+            ("5\r\nContent-Length: 5", Length::One(5)),
+            ("5\r\nContent-Length: 6", Length::Conflict),
+            ("+5", Length::Invalid),
+            ("5, 5", Length::Invalid),
+            ("0x5", Length::Invalid),
+            ("-1", Length::Invalid),
+            ("", Length::Invalid),
+            ("99999999999999999999999", Length::Invalid),
+            ("abc\r\nContent-Length: 5", Length::Invalid),
+        ] {
+            let s = scanned(&format!("Content-Length: {value}"));
+            assert_eq!(s.length, expect, "{value:?}");
+        }
+        assert!(scanned("no colon here").odd);
+        assert!(scan(b"GET / HTTP/1.1\r\nHost: x").odd);
+        assert!(scan(b"GET / HTTP/1.1\nHost: x\n\n").odd);
+        assert!(!scanned("X-Fine_1.2~: ok").odd);
     }
 }

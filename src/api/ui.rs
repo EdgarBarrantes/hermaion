@@ -39,10 +39,12 @@ pub async fn serve(uri: Uri) -> Response {
         return r;
     }
     // Unknown paths without an extension are the UI's own routes.
-    if path
-        .rsplit('/')
-        .next()
-        .is_some_and(|last| last.contains('.'))
+    // (`index.html` itself falls through to the placeholder when the UI was not built.)
+    if path != "index.html"
+        && path
+            .rsplit('/')
+            .next()
+            .is_some_and(|last| last.contains('.'))
     {
         return StatusCode::NOT_FOUND.into_response();
     }

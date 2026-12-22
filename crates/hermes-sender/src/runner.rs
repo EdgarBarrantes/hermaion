@@ -204,6 +204,25 @@ pub fn run_attack(
     control: AttackControl,
 ) -> Result<AttackStream, AttackError> {
     let requests = Requests::new(Template::parse(template)?, mode, payload_sets)?;
+    Ok(run_requests(
+        target,
+        requests,
+        concurrency,
+        delay_ms,
+        options,
+        control,
+    ))
+}
+
+/// [`run_attack`] for requests already planned, from any kind of [`Template`].
+pub fn run_requests(
+    target: Target,
+    requests: Requests,
+    concurrency: usize,
+    delay_ms: u64,
+    options: SendOptions,
+    control: AttackControl,
+) -> AttackStream {
     let total = requests.total();
     let concurrency = concurrency.clamp(1, 50);
     let (sender, receiver) = mpsc::channel(concurrency * WINDOW_PER_WORKER);
@@ -220,11 +239,11 @@ pub fn run_attack(
         control,
         sender,
     ));
-    Ok(AttackStream {
+    AttackStream {
         total,
         receiver,
         current: None,
-    })
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

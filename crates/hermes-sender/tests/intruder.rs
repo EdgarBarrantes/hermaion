@@ -154,3 +154,51 @@ fn bad_plans() {
     );
     assert_eq!(new(t(), AttackMode::Sniper, &[&[]]).unwrap().count(), 0);
 }
+
+#[test]
+fn positions_by_offset() {
+    // The § in the data is no position, whole or in half.
+    let bytes = "a=§1§&b=2&c=".as_bytes();
+    assert_eq!(bytes.len(), 14);
+    let at = [(4, 5), (10, 11), (14, 14)];
+    let t = Template::from_positions(bytes, &at).unwrap();
+    assert_eq!((t.positions(), t.original(1)), (3, Some(&b"2"[..])));
+    assert_eq!(t.baseline(), bytes);
+    assert_eq!(t.ranges(), at);
+    let requests =
+        Requests::new(t, AttackMode::Pitchfork, sets(&[&["X"], &["§"], &["Z"]])).unwrap();
+    let request = requests.get(0).unwrap().request;
+    assert_eq!(String::from_utf8(request).unwrap(), "a=§X§&b=§&c=Z");
+
+    // The same attack as with markers.
+    let marked = Template::parse(TEMPLATE.as_bytes()).unwrap();
+    let again = Template::from_positions(&marked.baseline(), &marked.ranges()).unwrap();
+    assert_eq!(marked, again);
+
+    // Touching and empty ones are fine, all of the template too.
+    for ok in [
+        &[(0, 1), (1, 1), (1, 14)][..],
+        &[(0, 14)],
+        &[(3, 3), (3, 3)],
+    ] {
+        assert_eq!(Template::from_positions(bytes, ok).unwrap().ranges(), ok);
+    }
+    for (bad, index) in [
+        (&[(0, 15)][..], 0),
+        (&[(15, 15)], 0),
+        (&[(3, 2)], 0),
+        (&[(4, 6), (5, 7)], 1),
+        (&[(4, 6), (0, 1)], 1),
+        (&[(0, usize::MAX)], 0),
+    ] {
+        match Template::from_positions(bytes, bad) {
+            Err(AttackError::BadPosition { index: i, .. }) => assert_eq!(i, index),
+            other => panic!("{bad:?}: {other:?}"),
+        }
+    }
+    let none = Template::from_positions(bytes, &[]).unwrap();
+    assert_eq!(
+        Requests::new(none, AttackMode::Sniper, sets(&[&["x"]])).unwrap_err(),
+        AttackError::NoPositions
+    );
+}

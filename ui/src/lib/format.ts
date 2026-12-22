@@ -17,3 +17,5 @@ export function time(ts: number): string {
 }
 
 export const statusClass = (s: number | null | undefined) => (s ? `s${Math.floor(s / 100)}` : 's0');
+
+export const passedNote = (n: number) => `${n.toLocaleString()} ${n === 1 ? 'message' : 'messages'} passed without being held because the queue was full`;

@@ -1,17 +1,31 @@
 import type { ServerEvent } from './types';
 
+/** 'full': Hermes answers but takes no more subscribers. */
+export type Connection = 'connecting' | 'open' | 'closed' | 'full';
+
+/** A connection that lasted this long was a good one, and the next retry is quick again. */
+const STABLE_MS = 10_000;
+/** How long to wait before asking again for a place that was refused. */
+export const FULL_RETRY_MS = 10_000;
+
 /**
  * Events socket with reconnect. Messages are queued and handed over in one batch per
  * animation frame (or per 200 ms in a hidden tab) so a busy page costs one render.
+ *
+ * Every reconnect resyncs, which covers the close code 4008 (too slow, events were lost).
+ * A browser is not told the status of a refused handshake, so the 503 for too many
+ * subscribers is recognised by what is left: the socket is refused while the API answers.
  */
 export function connectEvents(handlers: {
   batch: (events: ServerEvent[]) => void;
-  state: (s: 'connecting' | 'open' | 'closed') => void;
+  state: (s: Connection) => void;
   resync: () => void;
 }): () => void {
   let socket: WebSocket | null = null;
   let delay = 500;
-  let everOpen = false;
+  /** Events may have been missed: a connection was lost, or an attempt failed. */
+  let missed = false;
+  let refusals = 0;
   let stopped = false;
   let queue: ServerEvent[] = [];
   let scheduled = false;
@@ -25,15 +39,19 @@ export function connectEvents(handlers: {
     if (batch.length) handlers.batch(batch);
   };
 
+  const again = (ms: number) => (retry = setTimeout(open, ms));
+
   const open = () => {
-    handlers.state('connecting');
+    if (refusals < 2) handlers.state('connecting');
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     socket = new WebSocket(`${proto}//${location.host}/api/events`);
+    let since = 0;
     socket.onopen = () => {
-      delay = 500;
+      since = Date.now();
+      refusals = 0;
       handlers.state('open');
-      if (everOpen) handlers.resync();
-      everOpen = true;
+      if (missed) handlers.resync();
+      missed = false;
     };
     socket.onmessage = (m) => {
       try {
@@ -49,13 +67,29 @@ export function connectEvents(handlers: {
         setTimeout(flush, 500);
       }
     };
-    socket.onclose = () => {
+    socket.onclose = async () => {
       if (stopped) return;
+      missed = true;
+      if (since && Date.now() - since >= STABLE_MS) delay = 500;
+      // Once may be bad timing while Hermes starts, so the second refusal in a row counts.
+      const refused = !since && (await answers());
+      if (stopped) return;
+      refusals = refused ? refusals + 1 : 0;
+      if (refusals >= 2) {
+        handlers.state('full');
+        again(FULL_RETRY_MS);
+        return;
+      }
       handlers.state('closed');
-      retry = setTimeout(open, delay);
+      again(delay);
       delay = Math.min(delay * 2, 5000);
     };
   };
+  const answers = () =>
+    fetch('/api/status', { headers: { 'X-Hermes': '1' } }).then(
+      (r) => r.ok,
+      () => false,
+    );
   open();
   return () => {
     stopped = true;

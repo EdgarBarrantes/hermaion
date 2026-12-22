@@ -17,7 +17,9 @@ mod types;
 pub use decode::{decode_content, DecodeError, Decoded};
 pub use intruder::{AttackError, AttackMode, PlannedRequest, Requests, Template};
 pub use message::{parse_head, split_message, update_content_length, Head, Header};
-pub use runner::{run_attack, AttackControl, AttackResult, AttackState, AttackStream};
+pub use runner::{
+    run_attack, run_requests, AttackControl, AttackResult, AttackState, AttackStream,
+};
 pub use send::send;
 pub use tls::TrustStore;
 pub use types::{ErrorKind, Exchange, Scheme, SendError, SendOptions, Target, Timings, TlsInfo};

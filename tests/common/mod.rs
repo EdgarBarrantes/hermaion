@@ -41,8 +41,12 @@ pub struct Env {
 }
 
 pub async fn start() -> Env {
+    start_in(tempfile::tempdir().unwrap()).await
+}
+
+/// Start on an existing data directory, as after a restart.
+pub async fn start_in(dir: tempfile::TempDir) -> Env {
     init();
-    let dir = tempfile::tempdir().unwrap();
     let any: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let hermes = Hermes::start(Config {
         project: "test".into(),

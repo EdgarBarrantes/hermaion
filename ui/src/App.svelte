@@ -8,8 +8,9 @@
   import Repeater from './screens/Repeater.svelte';
   import Settings from './screens/Settings.svelte';
   import Target from './screens/Target.svelte';
-  import { app, go, SCREENS, start, toggleIntercept, type ScreenId } from './state/app.svelte';
+  import { app, held as hold, go, SCREENS, start, toggleIntercept, type ScreenId } from './state/app.svelte';
   import { reload } from './state/history.svelte';
+  import { passedNote } from './lib/format';
 
   const views = { history: History, intercept: Intercept, target: Target, repeater: Repeater, intruder: Intruder, decoder: Decoder, settings: Settings };
   // A screen is built on first visit and then kept, so editors and scroll positions survive.
@@ -20,7 +21,8 @@
   $effect(() => {
     document.documentElement.dataset.theme = app.light ? 'light' : 'dark';
   });
-  const held = $derived(app.intercept.queue.length);
+  const held = $derived(hold.state.queue.length);
+  const passed = $derived(hold.state.passed);
   $effect(() => {
     document.title = held ? `(${held} held) Hermes` : 'Hermes';
   });
@@ -66,7 +68,7 @@
     return () => removeEventListener('keydown', key, true);
   });
 
-  const conn = { open: 'Live', connecting: 'Connecting', closed: 'Disconnected, retrying' };
+  const conn = { open: 'Live', connecting: 'Connecting', closed: 'Disconnected, retrying', full: 'Not live: too many Hermes windows open. Close one.' };
 </script>
 
 <div class={['shell', { holding: held > 0 }]}>
@@ -98,8 +100,9 @@
   <footer>
     <span class="mono">proxy {app.status?.proxy_addr ?? '...'}</span>
     <span class="mono">{app.flowCount.toLocaleString()} flows</span>
-    <button class={['chip', { on: app.intercept.enabled }]} onclick={toggleIntercept} title="Alt+I">Intercept {app.intercept.enabled ? 'on' : 'off'}</button>
+    <button class={['chip', { on: hold.state.enabled }]} onclick={toggleIntercept} title="Alt+I">Intercept {hold.state.enabled ? 'on' : 'off'}</button>
     {#if held}<button class="chip alert" onclick={() => go('intercept')}>{held} held, waiting for you</button>{/if}
+    {#if passed}<button class="chip passed" onclick={() => go('intercept')}>{passedNote(passed)}</button>{/if}
     <span class="wire" title="Latest responses, coloured by status class" aria-hidden="true">
       {#each app.wire as w, i (i)}<i class={w.cls}></i>{/each}
     </span>
@@ -127,6 +130,8 @@
   .chip { background: none; border: 0; cursor: pointer; padding: 0; color: var(--dim); }
   .chip.on { color: var(--held); }
   .chip.alert { background: var(--held); color: var(--bg); font-weight: 700; padding: 0 8px; border-radius: 3px; }
+  .chip.passed { color: var(--warn); }
+  .conn.full::before { background: var(--bad); }
   .wire { flex: 1; display: flex; justify-content: flex-end; align-items: center; gap: 1px; overflow: hidden; min-width: 0; }
   .wire i { width: 2px; height: 11px; background: currentColor; flex: none; }
   .conn::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 4px; background: var(--warn); margin-right: 6px; }

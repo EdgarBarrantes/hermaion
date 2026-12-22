@@ -1,12 +1,18 @@
 //! Hermes: a local intercepting proxy for security study. See docs/ARCHITECTURE.md.
 
+pub mod actions;
 pub mod api;
 pub mod app;
+pub mod browser;
 pub mod ca;
 pub mod codec;
 pub mod events;
 pub mod exchange;
+pub mod gate;
 pub mod intercept;
+pub mod intruder;
+pub mod listen;
+pub mod mcp;
 pub mod model;
 pub mod proxy;
 pub mod rules;
@@ -14,12 +20,13 @@ pub mod scope;
 pub mod store;
 
 use std::net::SocketAddr;
-use std::os::unix::fs::DirBuilderExt;
-use std::path::PathBuf;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::app::App;
@@ -44,7 +51,9 @@ pub fn default_data_dir() -> Option<PathBuf> {
 
 pub struct Hermes {
     pub app: Arc<App>,
-    tasks: [JoinHandle<()>; 2],
+    proxy: JoinHandle<()>,
+    web: JoinHandle<()>,
+    stop: watch::Sender<bool>,
 }
 
 impl Hermes {
@@ -58,14 +67,21 @@ impl Hermes {
         {
             bail!("project names use letters, digits, '-', '_' and '.'");
         }
-        for addr in [config.proxy_addr, config.app_addr] {
-            if !addr.ip().is_loopback() {
-                if !config.allow_remote {
-                    bail!("{addr} is not a loopback address; pass --allow-remote if you mean it");
-                }
-                tracing::warn!("{addr} is reachable from the network: anyone there can use it");
-            }
+        let (proxy_addr, app_addr) = (config.proxy_addr, config.app_addr);
+        // The app has no authentication: it stays on this machine, whatever the flags say.
+        if !app_addr.ip().is_loopback() {
+            bail!(
+                "{app_addr} is not a loopback address. The UI, API and MCP listener has no \
+                 password and only listens on this machine, also with --allow-remote. To use \
+                 Hermes from another machine, forward the port over SSH: \
+                 ssh -L {0}:127.0.0.1:{0} user@this-machine",
+                app_addr.port()
+            );
         }
+        if !proxy_addr.ip().is_loopback() && !config.allow_remote {
+            bail!("{proxy_addr} is not a loopback address; pass --allow-remote if you mean it");
+        }
+        listen::raise_descriptor_limit();
         let projects = config.data_dir.join("projects");
         // History holds cookies and passwords of the labs: readable by the owner only.
         std::fs::DirBuilder::new()
@@ -73,6 +89,7 @@ impl Hermes {
             .mode(0o700)
             .create(&projects)
             .with_context(|| format!("creating {}", projects.display()))?;
+        make_private(&projects, &projects.join(format!("{name}.db")))?;
         let ca = ca::Ca::load_or_create(&config.data_dir.join("ca"))?;
         let events = events::Events::default();
         let store = store::Store::open(&projects.join(format!("{name}.db")), events.clone())?;
@@ -93,27 +110,72 @@ impl Hermes {
             events,
         )
         .await?;
+        if !app.proxy_addr.ip().is_loopback() {
+            eprintln!("{}", remote_warning(app.proxy_addr, app.app_addr));
+        }
         let router = api::router(app.clone());
-        let tasks = [
-            tokio::spawn(proxy::run(app.clone(), proxy)),
-            tokio::spawn(async move {
-                if let Err(e) = axum::serve(web, router).await {
-                    tracing::error!("app listener: {e}");
-                }
+        let (stop, stopped) = watch::channel(false);
+        let web = listen::AppListener::new(web);
+        let served = app.clone();
+        Ok(Hermes {
+            proxy: tokio::spawn(proxy::run(app.clone(), proxy, stopped)),
+            web: tokio::spawn(async move {
+                listen::serve(web, router, served).await;
             }),
-        ];
-        Ok(Hermes { app, tasks })
+            stop,
+            app,
+        })
     }
 
-    /// Stop listening, release held messages and write out the history.
+    /// Stop listening, release held messages, give exchanges under way a moment and write
+    /// out the history.
     pub async fn shutdown(self) {
-        for task in &self.tasks {
-            task.abort();
-        }
+        self.web.abort();
+        let _ = self.stop.send(true);
+        self.app.intruder.shutdown();
         self.app.intercept.configure(Some(false), None, None);
-        // Let released exchanges record what they were doing.
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let _ = self.proxy.await;
         let app = self.app.clone();
         let _ = tokio::task::spawn_blocking(move || app.store.close()).await;
     }
+}
+
+/// What `--allow-remote` with a proxy on the network means, in plain words.
+fn remote_warning(proxy: SocketAddr, app: SocketAddr) -> String {
+    format!(
+        "WARNING: --allow-remote: the proxy listens on {proxy}, not only for this machine.\n  \
+         It has no password. Anyone who can reach that address can:\n    \
+         - use Hermes as an open proxy to every other host this machine can reach (LAN and VPN \
+         included), from this machine's address\n    \
+         - write into your history, and into the intercept queue while intercept is on\n  \
+         Their requests to this machine itself (loopback, link-local, its own addresses) are \
+         refused.\n  \
+         The UI, API and MCP stay on {app}. From another machine use: ssh -L {0}:127.0.0.1:{0} \
+         user@this-machine",
+        app.port()
+    )
+}
+
+/// History holds what the labs were sent: the directory and every file in it are for the
+/// owner only. A new database is created that way, and SQLite gives its WAL the same mode.
+fn make_private(projects: &Path, db: &Path) -> Result<()> {
+    let set = |path: &Path, mode: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .with_context(|| format!("restricting {}", path.display()))
+    };
+    set(projects, 0o700)?;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(db)
+        .with_context(|| format!("creating {}", db.display()))?;
+    for entry in std::fs::read_dir(projects)? {
+        let entry = entry?;
+        // Not through links: they may point at files that are none of ours.
+        if entry.file_type()?.is_file() {
+            set(&entry.path(), 0o600)?;
+        }
+    }
+    Ok(())
 }

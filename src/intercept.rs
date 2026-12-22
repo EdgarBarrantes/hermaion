@@ -1,13 +1,16 @@
 //! The queue of messages held for the user.
+//!
+//! The queue has a limit in messages and in bytes. When it is full, further messages pass
+//! through as if intercept were off, and `passed` counts them.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::sync::oneshot;
 
-use crate::events::{Event, Events};
-use crate::model::{Flow, InterceptItem, InterceptSummary, StoredMessage};
+use crate::events::{self, Event, Events};
+use crate::model::{Flow, InterceptEntry, InterceptItem, InterceptSummary, StoredMessage};
 use crate::proxy::head;
 
 pub enum Decision {
@@ -16,10 +19,53 @@ pub enum Decision {
     Drop,
 }
 
+/// Messages held at once.
+pub const MAX_HELD: usize = 500;
+/// Bytes of all held messages. A larger message is still held when it is the only one.
+pub const MAX_HELD_BYTES: usize = 64 << 20;
+/// `entries` stops adding messages once it has shown this much.
+const MAX_LISTED: usize = 16 << 20;
+
 struct Held {
     item: InterceptSummary,
-    msg: StoredMessage,
+    msg: Arc<StoredMessage>,
     tx: oneshot::Sender<Decision>,
+}
+
+#[derive(Default)]
+struct Queue {
+    held: BTreeMap<u64, Held>,
+    /// Sum of the held messages.
+    bytes: usize,
+    last_id: u64,
+    /// Changes so far, so that a reader can tell whether it missed one.
+    seq: u64,
+    /// Messages let through because the queue was full, since intercept was switched on.
+    passed: u64,
+}
+
+impl Queue {
+    fn remove(&mut self, id: u64) -> Option<Held> {
+        let held = self.held.remove(&id)?;
+        self.bytes -= size(&held.msg);
+        Some(held)
+    }
+}
+
+fn size(m: &StoredMessage) -> usize {
+    m.head.len() + m.body.len()
+}
+
+/// What `GET /api/intercept` returns.
+#[derive(serde::Serialize)]
+pub struct InterceptState {
+    pub enabled: bool,
+    pub responses: bool,
+    pub scope_only: bool,
+    pub seq: u64,
+    pub queued: usize,
+    pub passed: u64,
+    pub queue: Vec<InterceptEntry>,
 }
 
 #[derive(Default)]
@@ -27,8 +73,7 @@ pub struct Intercept {
     enabled: AtomicBool,
     responses: AtomicBool,
     scope_only: AtomicBool,
-    queue: Mutex<BTreeMap<u64, Held>>,
-    next: AtomicU64,
+    queue: Mutex<Queue>,
     events: Events,
 }
 
@@ -46,16 +91,7 @@ struct Guard<'a> {
 
 impl Drop for Guard<'_> {
     fn drop(&mut self) {
-        let removed = self
-            .intercept
-            .queue
-            .lock()
-            .unwrap()
-            .remove(&self.id)
-            .is_some();
-        if removed {
-            self.intercept.changed();
-        }
+        self.intercept.take(self.id);
     }
 }
 
@@ -81,44 +117,109 @@ impl Intercept {
             self.enabled.load(Ordering::Acquire),
             self.responses.load(Ordering::Acquire),
             self.scope_only.load(Ordering::Acquire),
-            self.queue.lock().unwrap().len(),
+            self.queue.lock().unwrap().held.len(),
         )
     }
 
+    /// Every held message in full. This can be very large: prefer `state_with_queue` or `item`.
     pub fn items(&self) -> Vec<InterceptItem> {
-        self.queue
-            .lock()
-            .unwrap()
-            .values()
-            .map(|h| InterceptItem {
-                item: h.item.clone(),
-                message: h.msg.to_message(true),
+        // Unpacking takes time, so it happens outside the lock.
+        let items = self.snapshot(&self.queue.lock().unwrap());
+        items
+            .into_iter()
+            .map(|(item, msg)| InterceptItem {
+                item,
+                message: msg.to_message(true),
             })
             .collect()
     }
 
-    fn changed(&self) {
-        let queue = self
-            .queue
-            .lock()
-            .unwrap()
-            .values()
-            .map(|h| h.item.clone())
-            .collect();
-        let enabled = self.enabled.load(Ordering::Acquire);
-        let responses = self.responses.load(Ordering::Acquire);
+    /// The held messages without their content, oldest first.
+    pub fn summaries(&self) -> Vec<InterceptSummary> {
+        let queue = self.queue.lock().unwrap();
+        queue.held.values().map(|h| h.item.clone()).collect()
+    }
+
+    /// One held message in full.
+    pub fn item(&self, id: u64) -> Option<InterceptItem> {
+        let (item, msg) = {
+            let queue = self.queue.lock().unwrap();
+            let held = queue.held.get(&id)?;
+            (held.item.clone(), held.msg.clone())
+        };
+        Some(InterceptItem {
+            item,
+            message: msg.to_message(true),
+        })
+    }
+
+    /// The switches and the queue. The oldest messages come with their content, until 16 MiB
+    /// have been shown; the others have `message: null`.
+    pub fn state_with_queue(&self) -> InterceptState {
+        let (mut state, items) = {
+            let queue = self.queue.lock().unwrap();
+            let state = InterceptState {
+                enabled: self.enabled.load(Ordering::Acquire),
+                responses: self.responses.load(Ordering::Acquire),
+                scope_only: self.scope_only.load(Ordering::Acquire),
+                seq: queue.seq,
+                queued: queue.held.len(),
+                passed: queue.passed,
+                queue: Vec::new(),
+            };
+            (state, self.snapshot(&queue))
+        };
+        let mut shown = 0;
+        for (mut item, msg) in items {
+            events::cut_flow(&mut item.summary);
+            let message = (shown < MAX_LISTED).then(|| msg.to_message(true));
+            shown += message.as_ref().map_or(0, |m| m.head_len + m.body_len);
+            state.queue.push(InterceptEntry { item, message });
+        }
+        state
+    }
+
+    fn snapshot(&self, queue: &Queue) -> Vec<(InterceptSummary, Arc<StoredMessage>)> {
+        let held = queue.held.values();
+        held.map(|h| (h.item.clone(), h.msg.clone())).collect()
+    }
+
+    /// Announce one step. Sent under the lock, so the steps arrive in the order they happened.
+    fn changed(
+        &self,
+        queue: &mut MutexGuard<Queue>,
+        added: Option<InterceptSummary>,
+        removed: Vec<u64>,
+    ) {
+        queue.seq += 1;
+        self.announce(queue, added, removed);
+    }
+
+    fn announce(&self, queue: &Queue, added: Option<InterceptSummary>, removed: Vec<u64>) {
         self.events.send(Event::InterceptChanged {
-            enabled,
-            responses,
-            queue,
+            enabled: self.enabled.load(Ordering::Acquire),
+            responses: self.responses.load(Ordering::Acquire),
+            scope_only: self.scope_only.load(Ordering::Acquire),
+            seq: queue.seq,
+            queued: queue.held.len(),
+            passed: queue.passed,
+            added,
+            removed,
         });
     }
 
-    /// Wait for the user's decision about one message.
+    /// Take one message out of the queue.
+    fn take(&self, id: u64) -> Option<Held> {
+        let mut queue = self.queue.lock().unwrap();
+        let held = queue.remove(id)?;
+        self.changed(&mut queue, None, vec![id]);
+        Some(held)
+    }
+
+    /// Wait for the user's decision about one message. Comes back at once when the queue is full.
     pub async fn hold(&self, kind: Kind, flow: &Flow, msg: StoredMessage) -> Decision {
         let (tx, rx) = oneshot::channel();
-        let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
-        {
+        let id = {
             let mut queue = self.queue.lock().unwrap();
             // Checked under the lock so nothing is queued after a switch-off released all.
             if !self.enabled.load(Ordering::Acquire)
@@ -126,6 +227,16 @@ impl Intercept {
             {
                 return Decision::Forward(None);
             }
+            let bytes = size(&msg);
+            if queue.held.len() >= MAX_HELD
+                || !queue.held.is_empty() && queue.bytes + bytes > MAX_HELD_BYTES
+            {
+                queue.passed += 1;
+                self.announce(&queue, None, Vec::new());
+                return Decision::Forward(None);
+            }
+            queue.last_id += 1;
+            let id = queue.last_id;
             let item = InterceptSummary {
                 id,
                 flow_id: flow.id,
@@ -136,13 +247,22 @@ impl Intercept {
                 },
                 summary: flow.clone(),
             };
-            queue.insert(id, Held { item, msg, tx });
-        }
+            queue.bytes += bytes;
+            queue.held.insert(
+                id,
+                Held {
+                    item: item.clone(),
+                    msg: Arc::new(msg),
+                    tx,
+                },
+            );
+            self.changed(&mut queue, Some(item), Vec::new());
+            id
+        };
         let _guard = Guard {
             intercept: self,
             id,
         };
-        self.changed();
         rx.await.unwrap_or(Decision::Forward(None))
     }
 
@@ -154,8 +274,11 @@ impl Intercept {
     ) {
         let released: Vec<Held> = {
             let mut queue = self.queue.lock().unwrap();
-            if let Some(v) = enabled {
-                self.enabled.store(v, Ordering::Release);
+            if let Some(v) = enabled
+                && !self.enabled.swap(v, Ordering::AcqRel)
+                && v
+            {
+                queue.passed = 0;
             }
             if let Some(v) = responses {
                 self.responses.store(v, Ordering::Release);
@@ -164,68 +287,65 @@ impl Intercept {
                 self.scope_only.store(v, Ordering::Release);
             }
             let ids: Vec<u64> = queue
+                .held
                 .iter()
                 .filter(|(_, h)| {
                     enabled == Some(false) || responses == Some(false) && h.item.kind == "response"
                 })
                 .map(|(id, _)| *id)
                 .collect();
-            ids.iter().filter_map(|id| queue.remove(id)).collect()
+            let released = ids.iter().filter_map(|id| queue.remove(*id)).collect();
+            self.changed(&mut queue, None, ids);
+            released
         };
         for h in released {
             let _ = h.tx.send(Decision::Forward(None));
         }
-        self.changed();
     }
 
     /// Forward one held item, optionally replaced by `raw` (head and body as shown).
     pub fn forward(&self, id: u64, raw: Option<Vec<u8>>) -> bool {
-        let Some(held) = self.queue.lock().unwrap().remove(&id) else {
+        let Some(held) = self.take(id) else {
             return false;
         };
         let edited = raw.and_then(|raw| apply_edit(&held.msg, &raw));
         let _ = held.tx.send(Decision::Forward(edited));
-        self.changed();
         true
     }
 
     pub fn drop_item(&self, id: u64) -> bool {
-        let Some(held) = self.queue.lock().unwrap().remove(&id) else {
+        let Some(held) = self.take(id) else {
             return false;
         };
         let _ = held.tx.send(Decision::Drop);
-        self.changed();
         true
     }
 
     pub fn forward_all(&self) -> usize {
-        let all = std::mem::take(&mut *self.queue.lock().unwrap());
+        let all = {
+            let mut queue = self.queue.lock().unwrap();
+            let all = std::mem::take(&mut queue.held);
+            queue.bytes = 0;
+            if !all.is_empty() {
+                self.changed(&mut queue, None, all.keys().copied().collect());
+            }
+            all
+        };
         let n = all.len();
         for h in all.into_values() {
             let _ = h.tx.send(Decision::Forward(None));
-        }
-        if n > 0 {
-            self.changed();
         }
         n
     }
 }
 
-/// Turn what the user sent back into wire head and body. `None` when nothing changed.
+/// What the user sent back, split into head and body and otherwise untouched (rule 5): no
+/// header is added, removed or corrected, no line ending changed, no blank line supplied.
+/// The two parts joined are `raw` again. `None` when nothing changed.
 fn apply_edit(original: &StoredMessage, raw: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
-    let (shown, decoded) = original.raw(true);
+    let (shown, _) = original.raw(true);
     if raw == shown {
         return None;
     }
-    let (mut h, b) = head::split_edited(raw);
-    if decoded {
-        // The body was shown decoded and is sent as edited, so the coding no longer applies.
-        h = head::remove(&h, &["content-encoding"]);
-    }
-    let chunked = head::has_token(&h, "transfer-encoding", "chunked");
-    // An empty body stays as described: HEAD and 304 responses announce a length they lack.
-    if !chunked && !(b.is_empty() && original.body.is_empty()) {
-        h = head::set(&h, "Content-Length", &b.len().to_string());
-    }
-    Some((h, b))
+    Some(head::split_as_given(raw))
 }

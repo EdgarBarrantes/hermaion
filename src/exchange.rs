@@ -1,6 +1,7 @@
 //! One request and its response on the way through: recording, rules and interception.
 //! Both HTTP front ends use this, so a message is treated the same on either.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -68,6 +69,11 @@ pub struct Exchange {
     response: Option<Capture>,
     /// Head, and body if it was held; a streamed body was not changed.
     original_request: Option<(Vec<u8>, Option<Vec<u8>>)>,
+    /// The request was edited in Intercept: head and body go out exactly as given, the body
+    /// with no transfer coding applied, whatever the head says.
+    pub request_as_given: bool,
+    /// The same for the response.
+    pub response_as_given: bool,
 }
 
 impl Exchange {
@@ -96,6 +102,7 @@ impl Exchange {
             ..Default::default()
         };
         request.set(request_head, b"");
+        app.in_flight.fetch_add(1, Ordering::Relaxed);
         Exchange {
             app,
             flow,
@@ -105,6 +112,8 @@ impl Exchange {
             request: Arc::new(Mutex::new(request)),
             response: None,
             original_request: None,
+            request_as_given: false,
+            response_as_given: false,
         }
     }
 
@@ -172,6 +181,8 @@ impl Exchange {
         mut h: Vec<u8>,
         mut body: Option<Vec<u8>>,
     ) -> Result<(Vec<u8>, Option<Vec<u8>>), Dropped> {
+        // While the disk is behind, this connection waits.
+        self.app.store.room().await;
         let rules = self.app.rules();
         let in_scope = self.flow.in_scope;
         let before = (h.clone(), None::<Vec<u8>>);
@@ -228,6 +239,7 @@ impl Exchange {
                     }
                     h = new_head;
                     self.flow.edited = true;
+                    self.request_as_given = true;
                     read_request_line(&mut self.flow, &h);
                     self.request.lock().unwrap().set(&h, &new_body);
                     body = Some(new_body);
@@ -249,6 +261,7 @@ impl Exchange {
         mut h: Vec<u8>,
         mut body: Option<Vec<u8>>,
     ) -> Result<(Vec<u8>, Option<Vec<u8>>), Dropped> {
+        self.app.store.room().await;
         let rules = self.app.rules();
         let in_scope = self.flow.in_scope;
         let before = StoredMessage {
@@ -271,7 +284,18 @@ impl Exchange {
             // Rules see the content, not its compression.
             let encoding = codec::content_encoding(&h);
             let plain = match &encoding {
-                Some(e) => codec::decode(e, b, MAX_BUFFER, false),
+                Some(e) => codec::decode_all(e, b, MAX_BUFFER)
+                    .inspect_err(|why| {
+                        let why = match why {
+                            codec::Undecodable::TooLarge => "it decodes to more than 64 MiB",
+                            codec::Undecodable::Bad => "it could not be decoded",
+                        };
+                        // Not a failure: the client gets the bytes as the server sent them.
+                        self.flow.error = Some(format!(
+                            "note: body rules skipped, the body passed through untouched: {why}"
+                        ));
+                    })
+                    .ok(),
                 None => Some(b.clone()),
             };
             if let Some(new) =
@@ -312,6 +336,7 @@ impl Exchange {
                         });
                         h = new_head;
                         body = Some(new_body);
+                        self.response_as_given = true;
                     }
                     Decision::Drop => return Err(Dropped),
                 }
@@ -394,10 +419,11 @@ impl Drop for Exchange {
                 .get_or_insert_with(|| "connection closed before the exchange completed".into());
             self.finish();
         }
+        self.app.in_flight.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
-fn read_request_line(flow: &mut Flow, h: &[u8]) {
+pub(crate) fn read_request_line(flow: &mut Flow, h: &[u8]) {
     match head::request_line(h) {
         Some((method, target, version)) => {
             flow.method = method.into();

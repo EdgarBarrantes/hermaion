@@ -33,7 +33,7 @@ type Page = { flows: Flow[]; total: number };
 let replies: ((p: Page) => void)[] = [];
 
 vi.spyOn(api, 'status').mockResolvedValue({ flows: 0 } as any);
-vi.spyOn(api, 'intercept').mockResolvedValue({ enabled: false, responses: false, queue: [] });
+vi.spyOn(api, 'intercept').mockResolvedValue({ enabled: false, responses: false, scope_only: false, seq: 0, queued: 0, passed: 0, queue: [] });
 vi.spyOn(api, 'flows').mockImplementation(() => new Promise<Page>((r) => replies.push(r)));
 start();
 socket.handlers!.state('open');

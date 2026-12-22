@@ -36,7 +36,7 @@ Use your `--app-addr` port if you changed it. `claude mcp list` shows whether it
 | `intercept_set` | Turn interception on or off. |
 | `intercept_forward` | Release a held message, as is or edited. |
 | `intercept_drop` | Discard a held message. |
-| `intruder_start` | Start an attack from a `§` template (scope enforced). |
+| `intruder_start` | Start an attack from a `§` template, or by byte `positions` (scope enforced). |
 | `intruder_results` | Progress and results, or the list of attacks. |
 | `intruder_stop` | Stop an attack. |
 | `encode_decode` | URL, base64, hex, HTML, JWT decode, md5 and SHA hashes. |
@@ -56,6 +56,19 @@ without asking.
 In `raw` and `template` text with no CR at all, the head is sent with CRLF line ends and its
 closing blank line is added. Text containing any CR is sent exactly. `raw_b64` and
 `template_b64` are always exact.
+
+## Attacks
+
+Mark positions with `§` pairs in `template`, or pass `template_b64` with `positions`: `[start, end]`
+byte offsets into the decoded template, end exclusive, rising, not overlapping. With `positions` a
+`§` in the request is data. They are refused with `template`, whose line ends may change.
+
+Attacks use a connection for several requests where that is safe. Pass
+`new_connection_per_request: true` for request smuggling work, so that no request can affect the
+next. `send_request` always opens its own connection.
+
+Searches in bodies (`search_flows`, `list_flows` with `search_bodies`) run one at a time, together with
+those of the UI, for at most 30 s.
 
 ## Untrusted content
 

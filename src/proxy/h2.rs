@@ -4,8 +4,10 @@
 use std::convert::Infallible;
 use std::io;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode};
@@ -15,7 +17,7 @@ use hyper::client::conn::http2::SendRequest;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use tokio::sync::mpsc;
 
-use super::h1::Tunnel;
+use super::h1::{Limits, Tunnel, within};
 use super::head;
 use super::upstream::{self, Alpn, Io};
 use crate::app::App;
@@ -67,8 +69,75 @@ fn full(data: Vec<u8>, trailers: Option<HeaderMap>) -> ProxyBody {
 struct Conn {
     app: Arc<App>,
     tunnel: Tunnel,
+    /// Kept because stream tasks do not inherit the connection's mark.
+    remote_client: bool,
     sender: tokio::sync::Mutex<Option<SendRequest<ProxyBody>>>,
     info: Mutex<(Option<TlsInfo>, Option<String>)>,
+    /// Streams under way, and when the last one ended: an idle connection is closed.
+    streams: AtomicUsize,
+    born: Instant,
+    last_end: AtomicU64,
+}
+
+/// One stream under way, from its request to the end of its response.
+struct Stream(Arc<Conn>);
+
+impl Stream {
+    fn new(conn: &Arc<Conn>) -> Stream {
+        conn.streams.fetch_add(1, Ordering::AcqRel);
+        Stream(conn.clone())
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        let now = self.0.born.elapsed().as_millis() as u64;
+        self.0.last_end.store(now, Ordering::Release);
+        self.0.streams.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// When the request has gone out, so that the wait for the response head can be timed
+/// from there: the server is rightly silent while a body is still being uploaded.
+struct Upload {
+    start: Instant,
+    last: AtomicU64,
+    over: AtomicBool,
+}
+
+impl Upload {
+    fn new(over: bool) -> Arc<Upload> {
+        Arc::new(Upload {
+            start: Instant::now(),
+            last: AtomicU64::new(0),
+            over: AtomicBool::new(over),
+        })
+    }
+
+    fn touch(&self) {
+        let now = self.start.elapsed().as_millis() as u64;
+        self.last.store(now, Ordering::Relaxed);
+    }
+
+    fn end(&self) {
+        self.touch();
+        self.over.store(true, Ordering::Release);
+    }
+
+    /// How much of `limit` is left; `None` once it has run out.
+    fn left(&self, limit: Duration) -> Option<Duration> {
+        if !self.over.load(Ordering::Acquire) {
+            // Look again soon: the upload ends without telling.
+            return Some(limit.min(Duration::from_millis(500)));
+        }
+        let last = Duration::from_millis(self.last.load(Ordering::Relaxed));
+        let quiet = self.start.elapsed().saturating_sub(last);
+        Some(limit.saturating_sub(quiet)).filter(|left| !left.is_zero())
+    }
+}
+
+fn timed_out(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::TimedOut
 }
 
 impl Conn {
@@ -94,7 +163,8 @@ impl Conn {
             return Ok(s.clone());
         }
         let t = &self.tunnel;
-        let dialed = upstream::dial(&self.app, &t.host, t.port, true).await?;
+        let dial = upstream::dial(&self.app, &t.host, t.port, true);
+        let dialed = upstream::for_client(self.remote_client, dial).await?;
         let name = t.sni.as_deref().unwrap_or(&t.host);
         let (io, info, h2) = upstream::tls(&self.app, dialed.tcp, name, Alpn::H2H1).await?;
         if !h2 {
@@ -118,8 +188,12 @@ pub async fn serve(
     let conn = Arc::new(Conn {
         app,
         tunnel,
+        remote_client: upstream::client_is_remote(),
         sender: Default::default(),
         info: Default::default(),
+        streams: AtomicUsize::new(0),
+        born: Instant::now(),
+        last_end: AtomicU64::new(0),
     });
     if let Some((io, info, remote)) = server {
         *conn.info.lock().unwrap() = (Some(info), remote);
@@ -127,16 +201,41 @@ pub async fn serve(
         let sender = conn.h2_handshake(io).await?;
         *conn.sender.lock().await = Some(sender);
     }
+    let watched = conn.clone();
     let service = hyper::service::service_fn(move |req| {
         let conn = conn.clone();
         async move { Ok::<_, Infallible>(handle(conn, req).await) }
     });
-    hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+    let serving = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
         .adaptive_window(true)
         .max_header_list_size(MAX_HEADERS)
-        .serve_connection(TokioIo::new(client), service)
-        .await
-        .map_err(io::Error::other)
+        .serve_connection(TokioIo::new(client), service);
+    tokio::pin!(serving);
+    // A connection with no stream under way is closed like an idle HTTP/1 one: after the
+    // head limit when it never carried a request, after the idle limit otherwise.
+    let mut closing = false;
+    loop {
+        tokio::select! {
+            r = &mut serving => return r.map_err(io::Error::other),
+            // Told to finish and still here (a client that never spoke HTTP/2 at all).
+            () = tokio::time::sleep(Duration::from_secs(3)), if closing => return Ok(()),
+            () = tokio::time::sleep(Duration::from_secs(1)), if !closing => {
+                let limits = Limits::of(&watched.app);
+                let last = watched.last_end.load(Ordering::Acquire);
+                let limit = if last == 0 { limits.head } else { limits.idle };
+                let quiet = watched
+                    .born
+                    .elapsed()
+                    .saturating_sub(Duration::from_millis(last));
+                if watched.streams.load(Ordering::Acquire) == 0
+                    && limit.is_some_and(|limit| quiet >= limit)
+                {
+                    serving.as_mut().graceful_shutdown();
+                    closing = true;
+                }
+            }
+        }
+    }
 }
 
 fn error(status: StatusCode, message: &str) -> Response<ProxyBody> {
@@ -270,6 +369,8 @@ fn h2_response(h: &[u8], body: ProxyBody) -> Response<ProxyBody> {
 
 type Source = Incoming;
 
+const FROM_SERVER: &str = "waiting for the response body";
+
 async fn next_frame(source: &mut Source) -> io::Result<Option<Frame<Bytes>>> {
     BodyExt::frame(source)
         .await
@@ -282,9 +383,9 @@ enum Buffered {
     Stream(Vec<u8>),
 }
 
-async fn buffer(source: &mut Source) -> io::Result<Buffered> {
+async fn buffer(source: &mut Source, limit: Option<Duration>, what: &str) -> io::Result<Buffered> {
     let (mut data, mut trailers) = (Vec::new(), None);
-    while let Some(frame) = next_frame(source).await? {
+    while let Some(frame) = within(limit, what, next_frame(source)).await? {
         match frame.into_data() {
             Ok(d) => data.extend_from_slice(&d),
             Err(f) => trailers = f.into_trailers().ok(),
@@ -302,7 +403,17 @@ async fn send_frames(
     mut source: Source,
     sink: Sink,
     tx: mpsc::Sender<io::Result<Frame<Bytes>>>,
+    limit: Option<Duration>,
+    upload: Arc<Upload>,
 ) {
+    // However this ends, the wait for the response is timed from here.
+    struct Over(Arc<Upload>);
+    impl Drop for Over {
+        fn drop(&mut self) {
+            self.0.end();
+        }
+    }
+    let _over = Over(upload.clone());
     if !prefix.is_empty() {
         sink.lock().unwrap().push(&prefix);
         if tx.send(Ok(Frame::data(Bytes::from(prefix)))).await.is_err() {
@@ -311,9 +422,10 @@ async fn send_frames(
     }
     loop {
         let frame = tokio::select! {
-            f = next_frame(&mut source) => f,
+            f = within(limit, "reading the request body", next_frame(&mut source)) => f,
             () = tx.closed() => return,
         };
+        upload.touch();
         let Some(frame) = frame.transpose() else {
             return;
         };
@@ -335,6 +447,8 @@ enum RequestBody {
 }
 
 async fn handle(conn: Arc<Conn>, req: Request<Incoming>) -> Response<ProxyBody> {
+    let stream = Stream::new(&conn);
+    let limits = Limits::of(&conn.app);
     let (parts, incoming) = req.into_parts();
     let t = &conn.tunnel;
     let h = request_head(&parts, t);
@@ -344,11 +458,16 @@ async fn handle(conn: Arc<Conn>, req: Request<Incoming>) -> Response<ProxyBody> 
     let body = if ended {
         Buffered::Full(Vec::new(), None)
     } else if ex.wants_request_body() {
-        match buffer(&mut source).await {
+        match buffer(&mut source, limits.body, "reading the request body").await {
             Ok(b) => b,
             Err(e) => {
                 ex.fail(format!("reading the request body: {e}"));
-                return error(StatusCode::BAD_REQUEST, "could not read the request body");
+                let status = if timed_out(&e) {
+                    StatusCode::REQUEST_TIMEOUT
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                return error(status, &format!("could not read the request body: {e}"));
             }
         }
     } else {
@@ -366,7 +485,7 @@ async fn handle(conn: Arc<Conn>, req: Request<Incoming>) -> Response<ProxyBody> 
         Some(d) => RequestBody::Full(d, trailers),
         None => RequestBody::Stream(prefix, source),
     };
-    forward(&conn, ex, h, body).await
+    forward(&conn, ex, h, body, limits, stream).await
 }
 
 /// Record why the exchange failed and tell the client.
@@ -376,23 +495,36 @@ fn bad_gateway(mut ex: Exchange, message: String) -> Response<ProxyBody> {
     response
 }
 
+/// The same for a server that was waited for in vain: 504, as over HTTP/1.
+fn gateway_timeout(mut ex: Exchange, e: &io::Error) -> Response<ProxyBody> {
+    let response = error(StatusCode::GATEWAY_TIMEOUT, &e.to_string());
+    ex.fail(e.to_string());
+    response
+}
+
 async fn forward(
     conn: &Conn,
     mut ex: Exchange,
     h: Vec<u8>,
     body: RequestBody,
+    limits: Limits,
+    stream: Stream,
 ) -> Response<ProxyBody> {
     let mut sender = match conn.server().await {
         Ok(s) => s,
+        Err(e) if timed_out(&e) => return gateway_timeout(ex, &e),
         Err(e) => return bad_gateway(ex, e.to_string()),
     };
     let (tls, remote) = conn.info.lock().unwrap().clone();
     ex.upstream(tls, remote);
+    let upload = Upload::new(matches!(body, RequestBody::Full(..)));
     let body = match body {
         RequestBody::Full(data, trailers) => full(data, trailers),
         RequestBody::Stream(prefix, source) => {
             let (tx, rx) = mpsc::channel(4);
-            tokio::spawn(send_frames(prefix, source, ex.request_sink(), tx));
+            let sink = ex.request_sink();
+            let frames = send_frames(prefix, source, sink, tx, limits.body, upload.clone());
+            tokio::spawn(frames);
             Channel(rx).boxed_unsync()
         }
     };
@@ -404,9 +536,36 @@ async fn forward(
         sender.ready().await?;
         sender.send_request(req).await
     };
-    let (parts, mut source) = match sent.await {
-        Ok(r) => r.into_parts(),
-        Err(e) => return bad_gateway(ex, format!("upstream: {e}")),
+    // Giving up drops the request, which resets its stream at the server.
+    let answered = async {
+        tokio::pin!(sent);
+        loop {
+            let left = match limits.response {
+                None => Duration::from_secs(3600),
+                Some(limit) => match upload.left(limit) {
+                    Some(left) => left,
+                    None => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            format!(
+                                "timed out waiting for the response head (limit {} s)",
+                                limit.as_secs()
+                            ),
+                        ));
+                    }
+                },
+            };
+            tokio::select! {
+                biased;
+                r = &mut sent => return Ok(r),
+                () = tokio::time::sleep(left) => {}
+            }
+        }
+    };
+    let (parts, mut source) = match answered.await {
+        Ok(Ok(r)) => r.into_parts(),
+        Ok(Err(e)) => return bad_gateway(ex, format!("upstream: {e}")),
+        Err(e) => return gateway_timeout(ex, &e),
     };
     let h = response_head(&parts);
     let method = ex.flow.method.as_str();
@@ -417,8 +576,9 @@ async fn forward(
     let buffered = if bodiless {
         Some(Buffered::Full(Vec::new(), None))
     } else if ex.wants_response_body(&h) {
-        match buffer(&mut source).await {
+        match buffer(&mut source, limits.body, FROM_SERVER).await {
             Ok(b) => Some(b),
+            Err(e) if timed_out(&e) => return gateway_timeout(ex, &e),
             Err(e) => return bad_gateway(ex, e.to_string()),
         }
     } else {
@@ -438,7 +598,9 @@ async fn forward(
         return h2_response(&h, full(data, trailers));
     }
     let (tx, rx) = mpsc::channel(4);
+    let idle = limits.body;
     tokio::spawn(async move {
+        let _stream = stream;
         if !prefix.is_empty() {
             ex.response_data(&prefix);
             if tx.send(Ok(Frame::data(Bytes::from(prefix)))).await.is_err() {
@@ -447,7 +609,7 @@ async fn forward(
         }
         loop {
             let frame = tokio::select! {
-                f = next_frame(&mut source) => f,
+                f = within(idle, FROM_SERVER, next_frame(&mut source)) => f,
                 () = tx.closed() => return ex.fail("client closed the stream"),
             };
             match frame {
@@ -455,8 +617,12 @@ async fn forward(
                     if let Some(d) = f.data_ref() {
                         ex.response_data(d);
                     }
-                    if tx.send(Ok(f)).await.is_err() {
-                        return ex.fail("client closed the stream");
+                    // A client that has stopped reading holds this send up.
+                    let passed = async { tx.send(Ok(f)).await.map_err(io::Error::other) };
+                    match within(idle, "writing to the client", passed).await {
+                        Ok(()) => {}
+                        Err(e) if timed_out(&e) => return ex.fail(format!("client: {e}")),
+                        Err(_) => return ex.fail("client closed the stream"),
                     }
                 }
                 Ok(None) => return ex.finish(),

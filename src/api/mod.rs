@@ -1,10 +1,13 @@
-//! The app listener: REST, events, the UI and (phase 2) MCP.
+//! The app listener: REST, events, the UI and MCP.
 
+mod active;
 mod events;
 mod flows;
 mod guard;
-mod phase2;
 mod ui;
+
+pub use flows::BodySearch;
+pub(crate) use flows::find_flows;
 
 use std::sync::Arc;
 
@@ -13,11 +16,12 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{StatusCode, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Json, Response};
-use axum::routing::{any, get, post};
+use axum::routing::{get, post};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::app::App;
+use crate::intercept::InterceptState;
 use crate::model::{InterceptItem, Settings};
 use crate::rules::ReplaceRule;
 use crate::scope::Scope;
@@ -36,11 +40,28 @@ impl ApiError {
     pub fn not_found(what: &str) -> ApiError {
         ApiError(StatusCode::NOT_FOUND, format!("no such {what}"))
     }
+
+    /// For an error that is usually the caller's: its text goes out unless it came from the
+    /// database or the disk.
+    pub fn rejected(e: anyhow::Error) -> ApiError {
+        let internal = |c: &(dyn std::error::Error + 'static)| {
+            c.is::<rusqlite::Error>() || c.is::<std::io::Error>()
+        };
+        if e.chain().any(internal) {
+            return e.into();
+        }
+        ApiError::bad(e.to_string())
+    }
 }
 
 impl From<anyhow::Error> for ApiError {
     fn from(e: anyhow::Error) -> ApiError {
-        ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+        // The text can name files of the data directory, so only the log gets it.
+        tracing::error!("API: {e:#}");
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal error, the details are in the log of Hermes".into(),
+        )
     }
 }
 
@@ -59,6 +80,7 @@ pub fn router(app: AppState) -> Router {
         .route("/sitemap", get(flows::sitemap))
         .route("/intercept", get(intercept_get).put(intercept_put))
         .route("/intercept/forward_all", post(intercept_forward_all))
+        .route("/intercept/{id}", get(intercept_item))
         .route("/intercept/{id}/forward", post(intercept_forward))
         .route("/intercept/{id}/drop", post(intercept_drop))
         .route("/scope", get(scope_get).put(scope_put))
@@ -67,11 +89,11 @@ pub fn router(app: AppState) -> Router {
         .route("/ca.pem", get(ca_pem))
         .route("/ca.der", get(ca_der))
         .route("/events", get(events::events))
-        .merge(phase2::api_routes())
+        .merge(active::routes())
         .fallback(|| async { ApiError::not_found("API route") });
     Router::new()
         .nest("/api", api)
-        .route("/mcp", any(phase2::not_implemented))
+        .route("/mcp", crate::mcp::endpoint())
         .fallback(ui::serve)
         // Room for large edited messages.
         .layer(DefaultBodyLimit::max(128 << 20))
@@ -92,26 +114,27 @@ async fn status(State(app): State<AppState>) -> ApiResult<Value> {
     })))
 }
 
-#[derive(serde::Serialize)]
-struct InterceptState {
-    enabled: bool,
-    responses: bool,
-    scope_only: bool,
-    queue: Vec<InterceptItem>,
+/// Shows up to 16 MiB of messages, which takes a moment to unpack.
+async fn intercept_state(app: AppState) -> ApiResult<InterceptState> {
+    tokio::task::spawn_blocking(move || app.intercept.state_with_queue())
+        .await
+        .map(Json)
+        .map_err(|e| anyhow::Error::from(e).into())
 }
 
-fn intercept_state(app: &App) -> Json<InterceptState> {
-    let (enabled, responses, scope_only, _) = app.intercept.state();
-    Json(InterceptState {
-        enabled,
-        responses,
-        scope_only,
-        queue: app.intercept.items(),
-    })
+async fn intercept_get(State(app): State<AppState>) -> ApiResult<InterceptState> {
+    intercept_state(app).await
 }
 
-async fn intercept_get(State(app): State<AppState>) -> impl IntoResponse {
-    intercept_state(&app)
+async fn intercept_item(
+    State(app): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<u64>,
+) -> ApiResult<InterceptItem> {
+    tokio::task::spawn_blocking(move || app.intercept.item(id))
+        .await
+        .map_err(anyhow::Error::from)?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("intercepted item"))
 }
 
 #[derive(Deserialize)]
@@ -124,10 +147,10 @@ struct InterceptPut {
 async fn intercept_put(
     State(app): State<AppState>,
     Json(p): Json<InterceptPut>,
-) -> impl IntoResponse {
+) -> ApiResult<InterceptState> {
     app.intercept
         .configure(p.enabled, p.responses, p.scope_only);
-    intercept_state(&app)
+    intercept_state(app).await
 }
 
 #[derive(Deserialize, Default)]
@@ -179,9 +202,8 @@ async fn scope_get(State(app): State<AppState>) -> Json<Scope> {
 }
 
 async fn scope_put(State(app): State<AppState>, Json(scope): Json<Scope>) -> ApiResult<Scope> {
-    app.set_scope(scope)
-        .await
-        .map_err(|e| ApiError::bad(e.to_string()))?;
+    scope.check().map_err(ApiError::bad)?;
+    app.set_scope(scope).await.map_err(ApiError::rejected)?;
     Ok(scope_get(State(app)).await)
 }
 
@@ -193,9 +215,7 @@ async fn rules_put(
     State(app): State<AppState>,
     Json(rules): Json<Vec<ReplaceRule>>,
 ) -> ApiResult<Vec<ReplaceRule>> {
-    app.set_rules(rules)
-        .await
-        .map_err(|e| ApiError::bad(e.to_string()))?;
+    app.set_rules(rules).await.map_err(ApiError::rejected)?;
     Ok(rules_get(State(app)).await)
 }
 
@@ -209,7 +229,7 @@ async fn settings_put(
 ) -> ApiResult<Settings> {
     app.set_settings(settings)
         .await
-        .map_err(|e| ApiError::bad(e.to_string()))?;
+        .map_err(ApiError::rejected)?;
     Ok(settings_get(State(app)).await)
 }
 

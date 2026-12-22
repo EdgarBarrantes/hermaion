@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { api } from '../lib/api';
   import { b64ToBytes, bytesToB64 } from '../lib/bytes';
   import { CHUNKS_MISSING, chunksMissing, flowUrl, fromEditable, messageBytes, reframe, removeHeader, toEditable, updateContentLength, wasDecoded, type EditableMessage } from '../lib/http';
@@ -6,7 +7,10 @@
   import CodeEditor from '../components/CodeEditor.svelte';
   import HexView from '../components/HexView.svelte';
   import Split from '../components/Split.svelte';
-  import { app, attempt, loadIntercept, setIntercept, toggleIntercept } from '../state/app.svelte';
+  import { ApiError } from '../lib/api';
+  import { passedNote } from '../lib/format';
+  import VirtualList from '../components/VirtualList.svelte';
+  import { app, attempt, dequeue as unlist, held, loadIntercept, setIntercept, toggleIntercept } from '../state/app.svelte';
   import { isBinary } from '../lib/bytes';
   import { Drafts, forwardAll, sameHeld } from '../state/intercept';
 
@@ -18,11 +22,12 @@
   let busy = false;
   let editor: CodeEditor | undefined = $state();
 
-  const item = $derived(app.intercept.queue.find((q) => q.id === chosen) ?? app.intercept.queue[0] ?? null);
+  const queue = $derived(held.state.queue);
+  const item = $derived(queue.find((q) => q.id === chosen) ?? queue[0] ?? null);
 
   // Edits are kept per held message until it leaves the queue.
   const drafts = new Drafts<EditableMessage>();
-  $effect(() => drafts.keep(app.intercept.queue));
+  $effect(() => drafts.keep(queue));
   let current = $state.raw<{ item: InterceptItem; edit: EditableMessage; hex: boolean } | null>(null);
   function open(it: InterceptItem) {
     const { raw, body } = messageBytes(it.message);
@@ -30,16 +35,22 @@
   }
   $effect(() => {
     const it = item;
+    // What is shown now is read without depending on it, or one message would be fetched twice.
+    const shown = untrack(() => current);
     if (!it) {
       current = null;
       return;
     }
-    if (current && sameHeld(current.item, it)) return;
+    if (shown && sameHeld(shown.item, it)) return;
     if (it.message) return open(it as InterceptItem);
     // Listed without its content: ask for this one.
     current = null;
     let wanted = true;
-    attempt(api.interceptItem(it.id)).then((full) => wanted && full && open(full));
+    api.interceptItem(it.id).then(
+      (full) => wanted && open(full),
+      // 404: it left the queue meanwhile, and the step that says so is on its way.
+      (e) => wanted && (e instanceof ApiError && e.status === 404 ? unlist(it.id) : attempt(Promise.reject(e))),
+    );
     return () => (wanted = false);
   });
 
@@ -74,7 +85,7 @@
 
   function dequeue(id: number) {
     drafts.delete(id);
-    app.intercept.queue = app.intercept.queue.filter((q) => q.id !== id);
+    unlist(id);
   }
 
   async function act(kind: 'forward' | 'drop' | 'all') {
@@ -82,14 +93,18 @@
     busy = true;
     const it = item!;
     try {
+      let done;
       if (kind === 'all') {
-        if (await attempt(forwardAll(app.intercept.queue, output, api, dequeue))) drafts.clear();
+        done = await attempt(forwardAll(queue, output, api, dequeue));
+        if (done) drafts.clear();
       } else {
         // Inside an async function, so an edit that cannot be encoded is shown like any error.
         const run = async () => (kind === 'forward' ? api.forward(it.id, output(it)) : api.drop(it.id));
-        if (await attempt(run())) dequeue(it.id);
+        done = await attempt(run());
+        if (done) dequeue(it.id);
       }
-      await loadIntercept();
+      // The events say what left the queue. Without them, or after a refusal, it is read again.
+      if (!done || app.connection !== 'open') await loadIntercept();
     } finally {
       busy = false;
     }
@@ -111,18 +126,21 @@
 
 <div class="col">
   <div class="bar">
-    <button class={['btn', { held: app.intercept.enabled }]} aria-pressed={app.intercept.enabled} onclick={toggleIntercept}>Intercept is {app.intercept.enabled ? 'on' : 'off'} <kbd>Alt I</kbd></button>
-    <label class="check"><input type="checkbox" checked={app.intercept.responses} onchange={(e) => setIntercept({ responses: e.currentTarget.checked })} />Hold responses too</label>
-    <label class="check"><input type="checkbox" checked={!!app.intercept.scope_only} onchange={(e) => setIntercept({ scope_only: e.currentTarget.checked })} />Only in scope</label>
+    <button class={['btn', { held: held.state.enabled }]} aria-pressed={held.state.enabled} onclick={toggleIntercept}>Intercept is {held.state.enabled ? 'on' : 'off'} <kbd>Alt I</kbd></button>
+    <label class="check"><input type="checkbox" checked={held.state.responses} onchange={(e) => setIntercept({ responses: e.currentTarget.checked })} />Hold responses too</label>
+    <label class="check"><input type="checkbox" checked={held.state.scope_only} onchange={(e) => setIntercept({ scope_only: e.currentTarget.checked })} />Only in scope</label>
     <span class="grow"></span>
     <button class="btn primary" disabled={!item} onclick={() => act('forward')}>Forward <kbd>Ctrl Enter</kbd></button>
     <button class="btn" disabled={!item} onclick={() => act('drop')}>Drop <kbd>Alt D</kbd></button>
-    <button class="btn" disabled={!app.intercept.queue.length} onclick={() => act('all')}>Forward all</button>
+    <button class="btn" disabled={!queue.length} onclick={() => act('all')}>Forward all</button>
   </div>
+  {#if held.state.passed}
+    <div class="bar passed" role="status">{passedNote(held.state.passed)}. They went through unchanged by you.{held.state.enabled && queue.length ? ' Forward or drop some and new ones are held again.' : ''}</div>
+  {/if}
   <div class="fill">
-    {#if !app.intercept.queue.length}
+    {#if !queue.length}
       <div class="empty">
-        {#if app.intercept.enabled}
+        {#if held.state.enabled}
           <p>Waiting for traffic. The next request through the proxy will stop here.</p>
         {:else}
           <p>Intercept is off, so traffic passes straight through.</p>
@@ -132,14 +150,17 @@
     {:else}
       <Split id="intercept" initial={0.28}>
         {#snippet a()}
-          <div class="queue">
-            {#each app.intercept.queue as q (q.id)}
-              <button class={['held-row', { sel: item?.id === q.id }]} onclick={() => (chosen = q.id)}>
-                <span class={q.kind === 'request' ? 'out-title' : 'in-title'}>{q.kind}</span>
-                <span class="url">{q.summary.method} {flowUrl(q.summary)}</span>
-              </button>
-            {/each}
-          </div>
+          <VirtualList count={queue.length} rowHeight={27} label="Held messages">
+            {#snippet row(i)}
+              {const q = $derived(queue[i])}
+              {#if q}
+                <button class={['held-row', { sel: item?.id === q.id }]} data-held={q.id} onclick={() => (chosen = q.id)}>
+                  <span class={q.kind === 'request' ? 'out-title' : 'in-title'}>{q.kind}</span>
+                  <span class="url">{q.summary.method} {flowUrl(q.summary)}</span>
+                </button>
+              {/if}
+            {/snippet}
+          </VirtualList>
         {/snippet}
         {#snippet b()}
           {#if item && current && sameHeld(current.item, item)}
@@ -171,8 +192,8 @@
 </div>
 
 <style>
-  .queue { position: absolute; inset: 0; overflow: auto; }
-  .held-row { display: flex; gap: 10px; width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); padding: 5px 8px; cursor: pointer; font: 12px var(--mono); }
+  .passed { color: var(--warn); }
+  .held-row { display: flex; gap: 10px; height: 27px; width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); padding: 5px 8px; cursor: pointer; font: 12px var(--mono); }
   .held-row span:first-child { width: 62px; flex: none; }
   .url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .held-row.sel { background: var(--select); box-shadow: inset 3px 0 0 var(--held); }

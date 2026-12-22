@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createHash } from 'node:crypto';
 import type { Plugin } from 'vite';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { Attack, AttackResult, Flow, InterceptItem, Message, RepeaterTab, ReplaceRule, Scope, ServerEvent, Settings, SitemapHost } from '../src/lib/types';
+import type { Attack, AttackResult, Flow, InterceptItem, Message, RepeaterTab, ReplaceRule, Scope, ServerEvent, Settings, SitemapHost, WsMessage } from '../src/lib/types';
 import { detailFor, int, makeFlow, message, requestMessage, rnd, wsFrames, type Stored } from './data.ts';
 
 export function mockBackend(): Plugin {
@@ -38,6 +38,14 @@ export function mockBackend(): Plugin {
   const intercept = { enabled: false, responses: false, scope_only: false };
   let queue: InterceptItem[] = [];
   let nextItem = 1;
+  let seq = 0;
+  let passed = 0;
+  /** Test controls: events not sent, handshakes refused. */
+  let lose = 0;
+  let full = false;
+  let churn: NodeJS.Timeout | undefined;
+  const frames = new Map<number, WsMessage[]>();
+  const framesOf = (f: Flow) => frames.get(f.id) ?? frames.set(f.id, wsFrames(f.id, f.ts)).get(f.id)!;
   const attacks: { attack: Attack; results: AttackResult[]; timer?: NodeJS.Timeout; concurrency: number; make: (n: number) => { payloads: string[]; raw: Buffer } }[] = [];
 
   const sockets = new Set<WebSocket>();
@@ -46,30 +54,62 @@ export function mockBackend(): Plugin {
     for (const ws of sockets) ws.send(s);
   };
   const find = (id: number) => flows.find((s) => s.flow.id === id);
-  const interceptState = () => ({ ...intercept, queue });
-  const interceptEvent = () =>
-    emit({ type: 'intercept.changed', enabled: intercept.enabled, responses: intercept.responses, queue: queue.map(({ message: _, ...rest }) => rest) });
+  /** Lists and events cut long texts, as the backend does. */
+  const clip = (t: string) => (Buffer.byteLength(t) > 4096 ? Buffer.from(t).subarray(0, 4093).toString().replace(/\ufffd+$/, '') + '…' : t);
+  const cut = (f: Flow): Flow => ({ ...f, method: clip(f.method), host: clip(f.host), path: clip(f.path), comment: clip(f.comment) });
+  function interceptState() {
+    let shown = 0;
+    const listed = queue.map((item) => {
+      const message = shown < 16 << 20 ? item.message : null;
+      shown += message ? message.head_len + message.body_len : 0;
+      return { ...item, summary: cut(item.summary), message };
+    });
+    return { ...intercept, seq, queued: queue.length, passed, queue: listed };
+  }
+  function announce(item: InterceptItem | null, removed: number[]) {
+    if (lose > 0) return void lose--;
+    const added = item && { id: item.id, flow_id: item.flow_id, kind: item.kind, summary: cut(item.summary) };
+    emit({ type: 'intercept.changed', ...intercept, seq, queued: queue.length, passed, added, removed });
+  }
+  function changed_(added: InterceptItem | null, removed: number[]) {
+    seq++;
+    announce(added, removed);
+  }
+  /** Takes messages off the queue as one step. */
+  function take(which: (i: InterceptItem) => boolean): InterceptItem[] {
+    const out = queue.filter(which);
+    queue = queue.filter((i) => !which(i));
+    return out;
+  }
 
-  function hold(s: Stored, kind: 'request' | 'response', msg: Message) {
-    queue.push({ id: nextItem++, flow_id: s.flow.id, kind, summary: s.flow, message: msg });
-    interceptEvent();
+  /** False when the queue is full: the message then passes, and is counted. */
+  function hold(s: Stored, kind: 'request' | 'response', msg: Message): boolean {
+    if (queue.length >= 500) {
+      passed++;
+      announce(null, []);
+      return false;
+    }
+    const item = { id: nextItem++, flow_id: s.flow.id, kind, summary: s.flow, message: msg };
+    queue.push(item);
+    changed_(item, []);
+    return true;
   }
   function add(s: Stored) {
     flows.push(s);
-    emit({ type: 'flow.new', flow: s.flow });
+    emit({ type: 'flow.new', flow: cut(s.flow) });
   }
   function complete(s: Stored, status: number | null, resp: number | null, ms: number) {
     Object.assign(s.flow, { status, resp_len: resp, duration_ms: ms });
     s.detail = undefined;
-    emit({ type: 'flow.update', flow: s.flow });
+    emit({ type: 'flow.update', flow: cut(s.flow) });
   }
   function liveFlow() {
     const s = makeFlow(nextId++, Date.now());
     const { status, resp_len, duration_ms } = s.flow;
-    const held = intercept.enabled && queue.length < 6 && s.flow.source === 'proxy' && !settings.intercept_skip_mime.includes(s.mime) && (!intercept.scope_only || s.flow.in_scope) && !s.flow.is_websocket;
+    const held = intercept.enabled && s.flow.source === 'proxy' && !settings.intercept_skip_mime.includes(s.mime) && (!intercept.scope_only || s.flow.in_scope) && !s.flow.is_websocket;
     Object.assign(s.flow, { status: null, resp_len: null, duration_ms: null });
     add(s);
-    if (held) return hold(s, 'request', requestMessage(s));
+    if (held && hold(s, 'request', requestMessage(s))) return;
     setTimeout(() => complete(s, status, resp_len, duration_ms ?? 0), 40 + int(300));
   }
   function release(item: InterceptItem) {
@@ -77,8 +117,15 @@ export function mockBackend(): Plugin {
     if (item.kind === 'response') return;
     Object.assign(s.flow, { status: 200, resp_len: 120, duration_ms: 90 });
     s.detail = undefined;
-    emit({ type: 'flow.update', flow: s.flow });
+    emit({ type: 'flow.update', flow: cut(s.flow) });
     if (intercept.enabled && intercept.responses) hold(s, 'response', detailFor(s).response!);
+  }
+  /** A new proxied request that stops at intercept. */
+  function holdNew(path?: string) {
+    const s = makeFlow(nextId++, Date.now());
+    Object.assign(s.flow, { status: null, resp_len: null, duration_ms: null, error: null, is_websocket: false, source: 'proxy' }, path ? { path } : {});
+    add(s);
+    hold(s, 'request', requestMessage(s));
   }
 
   function send(target: { scheme: 'http' | 'https'; host: string; port: number }, raw: Buffer, source: 'repeater' | 'intruder', fixLength: boolean, http2: boolean): Stored {
@@ -169,7 +216,7 @@ export function mockBackend(): Plugin {
     const before = Number(q.get('before_id') ?? Infinity);
     const after = Number(q.get('after_id') ?? 0);
     const limit = Math.min(Number(q.get('limit') ?? 200), 1000);
-    return { flows: matched.filter((f) => f.id < before && f.id > after).slice(0, limit), total: matched.length };
+    return { flows: matched.filter((f) => f.id < before && f.id > after).slice(0, limit).map(cut), total: matched.length };
   }
 
   function sitemap(scopeOnly: boolean): { hosts: SitemapHost[] } {
@@ -191,11 +238,58 @@ export function mockBackend(): Plugin {
     return { hosts: [...hosts.values()] };
   }
 
+  function control(name: string, body: any): unknown {
+    if (name === 'reset') {
+      clearInterval(churn);
+      queue = [];
+      Object.assign(intercept, { enabled: false, responses: false, scope_only: false });
+      passed = lose = 0;
+      full = false;
+      seq++;
+    } else if (name === 'fill') {
+      intercept.enabled = true;
+      changed_(null, []);
+      for (let i = 0; i < body.count; i++) holdNew();
+    } else if (name === 'churn') {
+      // One leaves and one arrives, `rounds` times.
+      let left: number = body.rounds;
+      churn = setInterval(() => {
+        const [item] = queue.splice(0, 1);
+        if (item) {
+          changed_(null, [item.id]);
+          release(item);
+        }
+        holdNew();
+        if (--left <= 0) clearInterval(churn);
+      }, body.ms);
+    } else if (name === 'lose') lose = body.events;
+    else if (name === 'close') for (const ws of sockets) ws.close(body.code, 'events were lost: reload');
+    else if (name === 'full') {
+      full = body.on;
+      if (full) for (const ws of sockets) ws.close(1001);
+    } else if (name === 'long-flow') {
+      const s = makeFlow(nextId++, Date.now());
+      Object.assign(s.flow, { method: 'GET', path: '/long?q=' + 'a'.repeat(6000) + 'END', error: null, status: 200, source: 'proxy', is_websocket: false });
+      add(s);
+      return { id: s.flow.id };
+    } else if (name === 'ws-send') {
+      const s = find(body.flow_id)!;
+      const list = framesOf(s.flow);
+      const text: string = 'big frame ' + 'y'.repeat(body.size) + ' THE END';
+      const frame: WsMessage = { id: list.at(-1)!.id + 1, flow_id: s.flow.id, ts: Date.now(), dir: 'in', opcode: 'text', data_b64: Buffer.from(text).toString('base64'), len: text.length, stored: text.length };
+      list.push(frame);
+      emit({ type: 'ws.message', message: { ...frame, data_b64: Buffer.from(text.slice(0, 4096)).toString('base64') } });
+      return { id: frame.id };
+    } else return fail(404, `No control ${name}`);
+    return { seq, queued: queue.length, passed, sockets: sockets.size };
+  }
+
   const changed = (type: 'scope.changed' | 'rules.changed' | 'settings.changed') => emit({ type });
 
   function route(method: string, path: string, q: URLSearchParams, body: any): unknown {
     let m: RegExpExecArray | null;
     const at = `${method} ${path}`;
+    if (method === 'POST' && path.startsWith('/_mock/')) return control(path.slice(7), body);
     if (at === 'GET /status') return { version: '0.1.0-mock', project: 'default', proxy_addr: '127.0.0.1:9080', app_addr: '127.0.0.1:9081', intercept: { enabled: intercept.enabled, responses: intercept.responses, queued: queue.length }, flows: flows.length, ca_sha256: createHash('sha256').update('mock ca').digest('hex') };
     if (at === 'GET /flows') return list(q);
     if (at === 'DELETE /flows') {
@@ -211,40 +305,47 @@ export function mockBackend(): Plugin {
       if (!s) return fail(404, 'No such flow.');
       if (method === 'GET') return detailFor(s);
       Object.assign(s.flow, body);
-      emit({ type: 'flow.update', flow: s.flow });
+      emit({ type: 'flow.update', flow: cut(s.flow) });
       return s.flow;
     }
     if ((m = /^\/flows\/(\d+)\/ws$/.exec(path))) {
       const s = find(Number(m[1]));
       if (!s) return fail(404, 'No such flow.');
       const after = Number(q.get('after_id') ?? 0);
-      return { messages: s.flow.is_websocket ? wsFrames(s.flow.id, s.flow.ts).filter((f) => f.id > after) : [] };
+      const rest = s.flow.is_websocket ? framesOf(s.flow).filter((f) => f.id > after) : [];
+      const limit = Math.min(Number(q.get('limit') ?? 500), 5000);
+      return { messages: rest.slice(0, limit), more: rest.length > limit };
     }
     if (at === 'GET /sitemap') return sitemap(!!q.get('scope_only'));
     if (at === 'GET /intercept') return interceptState();
+    if ((m = /^\/intercept\/(\d+)$/.exec(path))) {
+      const item = queue.find((x) => x.id === Number(m![1]));
+      return item ?? fail(404, 'That message is no longer held.');
+    }
     if (at === 'PUT /intercept') {
+      if (body.enabled && !intercept.enabled) passed = 0;
       Object.assign(intercept, body);
-      if (!intercept.enabled) queue.splice(0).forEach(release);
-      interceptEvent();
+      const released = take((i) => body.enabled === false || (body.responses === false && i.kind === 'response'));
+      changed_(null, released.map((i) => i.id));
+      released.forEach(release);
       return interceptState();
     }
     if (at === 'POST /intercept/forward_all') {
-      const items = queue.splice(0);
+      const items = take(() => true);
+      if (items.length) changed_(null, items.map((i) => i.id));
       items.forEach(release);
-      interceptEvent();
       return { forwarded: items.length };
     }
     if ((m = /^\/intercept\/(\d+)\/(forward|drop)$/.exec(path))) {
-      const i = queue.findIndex((x) => x.id === Number(m![1]));
-      if (i < 0) return fail(404, 'That message is no longer held.');
-      const [item] = queue.splice(i, 1);
+      const [item] = take((x) => x.id === Number(m![1]));
+      if (!item) return fail(404, 'That message is no longer held.');
+      changed_(null, [item.id]);
       if (m[2] === 'forward') release(item);
       else {
         const s = find(item.flow_id)!;
         s.flow.error = 'dropped by user';
-        emit({ type: 'flow.update', flow: s.flow });
+        emit({ type: 'flow.update', flow: cut(s.flow) });
       }
-      interceptEvent();
       return { ok: true };
     }
     if (path === '/scope') {
@@ -339,6 +440,7 @@ export function mockBackend(): Plugin {
       const wss = new WebSocketServer({ noServer: true });
       server.httpServer?.on('upgrade', (req, socket, head) => {
         if (req.url !== '/api/events') return;
+        if (full) return void socket.end('HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
         wss.handleUpgrade(req, socket, head, (ws) => {
           sockets.add(ws);
           ws.on('close', () => sockets.delete(ws));
@@ -349,6 +451,7 @@ export function mockBackend(): Plugin {
       }, Number(process.env.MOCK_INTERVAL ?? 900));
       server.httpServer?.on('close', () => {
         clearInterval(trickle);
+        clearInterval(churn);
         attacks.forEach((a) => clearInterval(a.timer));
       });
     },

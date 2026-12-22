@@ -1,6 +1,5 @@
 //! Connections towards servers: direct or through an upstream proxy, plain or TLS.
-//! Phase 2 senders should open their sockets here, so the self-connection guard and the
-//! upstream settings apply to them too.
+//! `gate.rs` applies the same self-connection guard to what `hermes-sender` sends.
 
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -18,7 +17,30 @@ use tokio::net::TcpStream;
 use crate::app::App;
 use crate::model::TlsInfo;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long one step of reaching a server may take (TCP connect, an upstream proxy's answer
+/// to CONNECT, the TLS handshake): `connect_timeout_s` from the settings, 0 for no limit.
+fn connect_limit(app: &App) -> Option<Duration> {
+    let secs = app.settings().connect_timeout_s;
+    (secs > 0).then(|| Duration::from_secs(secs.into()))
+}
+
+/// `fut` within `limit`, or a `TimedOut` error that says `what` did.
+async fn step<T>(
+    limit: Option<Duration>,
+    what: &str,
+    fut: impl Future<Output = io::Result<T>>,
+) -> io::Result<T> {
+    let Some(limit) = limit else {
+        return fut.await;
+    };
+    match tokio::time::timeout(limit, fut).await {
+        Ok(r) => r,
+        Err(_) => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("{what} timed out (limit {} s)", limit.as_secs()),
+        )),
+    }
+}
 
 pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
@@ -172,13 +194,78 @@ fn is_self(app: &App, addr: SocketAddr) -> bool {
             && (ip.is_loopback()
                 || ip.is_unspecified()
                 || ip == own.ip().to_canonical()
+                // Link-local addresses are only meaningful with a zone, so one of ours
+                // cannot be told apart reliably: none is allowed on our ports.
+                || is_link_local(ip)
                 || is_local(ip))
     })
 }
 
+fn is_link_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_link_local(),
+        IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 == 0xfe80,
+    }
+}
+
 /// Only an address of this machine can be bound.
 fn is_local(ip: IpAddr) -> bool {
-    std::net::UdpSocket::bind((ip, 0)).is_ok()
+    // When the question cannot be asked (no descriptors left), the answer is yes.
+    std::net::UdpSocket::bind((ip, 0))
+        .map_or_else(|e| e.kind() != io::ErrorKind::AddrNotAvailable, |_| true)
+}
+
+tokio::task_local! {
+    /// Set for connections from another machine.
+    static REMOTE_CLIENT: bool;
+}
+
+/// Run a proxy connection's work, marked with where its client is.
+pub fn for_client<F: Future>(remote: bool, work: F) -> impl Future<Output = F::Output> {
+    REMOTE_CLIENT.scope(remote, work)
+}
+
+/// Whether the current task serves a client on another machine.
+pub fn client_is_remote() -> bool {
+    REMOTE_CLIENT.try_with(|r| *r).unwrap_or(false)
+}
+
+/// What a client on another machine may not reach: this machine and its links.
+fn is_private_to_us(ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    let this_network = matches!(ip, IpAddr::V4(v4) if v4.octets()[0] == 0);
+    this_network || ip.is_loopback() || ip.is_unspecified() || is_link_local(ip) || is_local(ip)
+}
+
+fn refused_remote() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "a client on the network may not reach this machine through Hermes \
+         (loopback, link-local or its own addresses)",
+    )
+}
+
+/// [`resolve`] for the target of a proxied request, with the limits of its client.
+async fn resolve_target(app: &App, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+    let addrs = resolve(app, host, port).await?;
+    if client_is_remote() && addrs.iter().any(|a| is_private_to_us(a.ip())) {
+        return Err(refused_remote());
+    }
+    Ok(addrs)
+}
+
+/// `PermissionDenied` when the current client may not have `host:port` at all. Called before
+/// anything about a request is recorded.
+pub async fn check_client_target(app: &App, host: &str, port: u16) -> io::Result<()> {
+    if !client_is_remote() {
+        return Ok(());
+    }
+    match resolve_target(app, host, port).await {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Err(e),
+        // With an upstream proxy the name would be looked up there, unchecked.
+        Err(_) if app.settings().upstream_proxy.is_some() => Err(refused_remote()),
+        _ => Ok(()),
+    }
 }
 
 fn refused() -> io::Error {
@@ -188,16 +275,28 @@ fn refused() -> io::Error {
     )
 }
 
-async fn resolve(app: &App, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+/// `PermissionDenied` when the name leads to one of our own listeners.
+pub(crate) async fn resolve(app: &App, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await?.collect();
+    let addrs: Vec<SocketAddr> = match tokio::net::lookup_host((host, port)).await {
+        Ok(found) => found.collect(),
+        // An upstream proxy may read this name as this machine, in a spelling or with a
+        // resolver we do not have: on our own ports, what cannot be checked is refused.
+        Err(_)
+            if app.settings().upstream_proxy.is_some()
+                && [app.app_addr.port(), app.proxy_addr.port()].contains(&port) =>
+        {
+            return Err(refused());
+        }
+        Err(e) => return Err(e),
+    };
     if addrs.iter().any(|a| is_self(app, *a)) {
         return Err(refused());
     }
     Ok(addrs)
 }
 
-async fn connect_any(addrs: Vec<SocketAddr>) -> io::Result<TcpStream> {
+async fn connect_any(app: &App, addrs: Vec<SocketAddr>) -> io::Result<TcpStream> {
     let attempt = async {
         let mut last = io::Error::new(io::ErrorKind::NotFound, "host has no address");
         for addr in addrs {
@@ -208,9 +307,7 @@ async fn connect_any(addrs: Vec<SocketAddr>) -> io::Result<TcpStream> {
         }
         Err(last)
     };
-    let stream = tokio::time::timeout(CONNECT_TIMEOUT, attempt)
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connect timed out"))??;
+    let stream = step(connect_limit(app), "connect", attempt).await?;
     let _ = stream.set_nodelay(true);
     Ok(stream)
 }
@@ -227,7 +324,7 @@ pub struct Dialed {
 pub async fn dial(app: &App, host: &str, port: u16, tunnel: bool) -> io::Result<Dialed> {
     let settings = app.settings();
     let Some(proxy) = &settings.upstream_proxy else {
-        let tcp = connect_any(resolve(app, host, port).await?).await?;
+        let tcp = connect_any(app, resolve_target(app, host, port).await?).await?;
         let remote = tcp.peer_addr().ok().map(|a| a.to_string());
         return Ok(Dialed {
             tcp,
@@ -236,13 +333,14 @@ pub async fn dial(app: &App, host: &str, port: u16, tunnel: bool) -> io::Result<
         });
     };
     // The upstream proxy resolves the name itself; refuse what we can see points at us.
+    check_client_target(app, host, port).await?;
     if let Err(e) = resolve(app, host, port).await
         && e.kind() == io::ErrorKind::PermissionDenied
     {
         return Err(e);
     }
     let (phost, pport) = parse_proxy(proxy).map_err(io::Error::other)?;
-    let mut tcp = connect_any(resolve(app, &phost, pport).await?).await?;
+    let mut tcp = connect_any(app, resolve(app, &phost, pport).await?).await?;
     let remote = tcp.peer_addr().ok().map(|a| a.to_string());
     if !tunnel {
         return Ok(Dialed {
@@ -256,9 +354,18 @@ pub async fn dial(app: &App, host: &str, port: u16, tunnel: bool) -> io::Result<
         .await?;
     // Byte by byte so nothing past the reply head is consumed.
     let mut reply = Vec::new();
-    while !reply.ends_with(b"\r\n\r\n") && reply.len() < 16384 {
-        reply.push(tokio::time::timeout(CONNECT_TIMEOUT, tcp.read_u8()).await??);
-    }
+    let answer = async {
+        while !reply.ends_with(b"\r\n\r\n") && reply.len() < 16384 {
+            reply.push(tcp.read_u8().await?);
+        }
+        Ok(())
+    };
+    step(
+        connect_limit(app),
+        "the upstream proxy's answer to CONNECT",
+        answer,
+    )
+    .await?;
     match super::head::status_code(&reply) {
         Some(200) => Ok(Dialed {
             tcp,
@@ -305,9 +412,13 @@ pub async fn tls(
         &app.tls.lax
     };
     let connector = tokio_rustls::TlsConnector::from(configs[alpn as usize].clone());
-    let stream = tokio::time::timeout(CONNECT_TIMEOUT, connector.connect(name.clone(), tcp))
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TLS handshake timed out"))??;
+    let handshake = connector.connect(name.clone(), tcp);
+    let stream = step(
+        connect_limit(app),
+        "TLS handshake with the server",
+        handshake,
+    )
+    .await?;
     let conn = stream.get_ref().1;
     let verified = strict
         || conn.peer_certificates().is_some_and(|certs| {

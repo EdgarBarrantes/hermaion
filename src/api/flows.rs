@@ -1,15 +1,22 @@
 //! History, one flow, the sitemap.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
 use axum::response::Json;
+use rusqlite::InterruptHandle;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::Semaphore;
+use tokio::time::timeout;
 
 use super::{ApiError, ApiResult, AppState};
+use crate::app::App;
 use crate::model::{Flow, FlowDetail, WsMessage};
-use crate::store::FlowFilter;
+use crate::store::{FlowFilter, Store, list_flows};
 
 /// Query flags accept `1`, `true` and their opposites.
 fn flag<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
@@ -40,6 +47,95 @@ pub struct ListQuery {
     search_bodies: Option<bool>,
 }
 
+/// Longest body search, and longest wait for another one to end.
+const SEARCH_LIMIT: Duration = Duration::from_secs(30);
+const SEARCH_WAIT: Duration = Duration::from_secs(10);
+
+/// Lets one body search run at a time, whoever asks (REST and MCP share the one in `App`): each
+/// reads and inflates the whole history.
+#[derive(Clone)]
+pub struct BodySearch(Arc<Semaphore>);
+
+impl Default for BodySearch {
+    fn default() -> Self {
+        BodySearch(Arc::new(Semaphore::new(1)))
+    }
+}
+
+/// Stops a running query when dropped, so also when the client went away.
+struct Stop(Arc<Mutex<SearchState>>);
+
+enum SearchState {
+    Waiting,
+    Running(InterruptHandle),
+    Over,
+}
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        let state = std::mem::replace(&mut *self.0.lock().unwrap(), SearchState::Over);
+        if let SearchState::Running(handle) = state {
+            handle.interrupt();
+        }
+    }
+}
+
+impl BodySearch {
+    async fn run(
+        &self,
+        store: &Arc<Store>,
+        filter: FlowFilter,
+        limit: Duration,
+    ) -> Result<(Vec<Flow>, u64), ApiError> {
+        let busy = |text: String| ApiError(StatusCode::SERVICE_UNAVAILABLE, text);
+        let permit = timeout(SEARCH_WAIT, self.0.clone().acquire_owned())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(|| busy("another search in bodies is still running".into()))?;
+        let state = Arc::new(Mutex::new(SearchState::Waiting));
+        let stop = Stop(state.clone());
+        let query = store.read(move |c| {
+            // Held until the query has really ended, not only until its caller gave up.
+            let _permit = permit;
+            {
+                let mut state = state.lock().unwrap();
+                if matches!(*state, SearchState::Over) {
+                    anyhow::bail!("cancelled");
+                }
+                *state = SearchState::Running(c.get_interrupt_handle());
+            }
+            let found = list_flows(c, &filter);
+            // From here on the connection may serve someone else.
+            *state.lock().unwrap() = SearchState::Over;
+            found
+        });
+        let found = timeout(limit, query).await;
+        drop(stop);
+        found
+            .map_err(|_| {
+                busy(format!(
+                    "the search in bodies was stopped after {} s: narrow it with a host, \
+                     method, status or type filter",
+                    limit.as_secs()
+                ))
+            })?
+            .map_err(ApiError::rejected)
+    }
+}
+
+/// The flows a filter finds. The one way in for REST and MCP: searches in bodies queue.
+pub(crate) async fn find_flows(
+    app: &App,
+    filter: FlowFilter,
+) -> Result<(Vec<Flow>, u64), ApiError> {
+    if filter.search_bodies && filter.q.is_some() {
+        app.body_search.run(&app.store, filter, SEARCH_LIMIT).await
+    } else {
+        app.store.list(filter).await.map_err(ApiError::rejected)
+    }
+}
+
 pub async fn list(State(app): State<AppState>, Query(q): Query<ListQuery>) -> ApiResult<Value> {
     // An empty parameter means the filter is not set.
     let set = |v: Option<String>| v.filter(|v| !v.is_empty());
@@ -56,11 +152,7 @@ pub async fn list(State(app): State<AppState>, Query(q): Query<ListQuery>) -> Ap
         mime: set(q.mime),
         search_bodies: q.search_bodies.unwrap_or(false),
     };
-    let (flows, total) = app
-        .store
-        .list(filter)
-        .await
-        .map_err(|e| ApiError::bad(e.to_string()))?;
+    let (flows, total) = find_flows(&app, filter).await?;
     Ok(Json(json!({ "flows": flows, "total": total })))
 }
 
@@ -149,6 +241,8 @@ pub struct WsQuery {
 #[derive(Serialize)]
 pub struct WsList {
     messages: Vec<WsMessage>,
+    /// More follow the last one, also when fewer than `limit` came: an answer holds 16 MiB.
+    more: bool,
 }
 
 pub async fn ws_messages(
@@ -160,11 +254,11 @@ pub async fn ws_messages(
         return Err(ApiError::not_found("flow"));
     }
     let limit = q.limit.unwrap_or(500).min(5000);
-    let messages = app
+    let (messages, more) = app
         .store
-        .ws_messages(id, q.after_id.unwrap_or(0), limit)
+        .ws_page(id, q.after_id.unwrap_or(0), limit)
         .await?;
-    Ok(Json(WsList { messages }))
+    Ok(Json(WsList { messages, more }))
 }
 
 #[derive(Deserialize)]
@@ -226,4 +320,84 @@ pub async fn sitemap(
         })
         .collect();
     Ok(Json(json!({ "hosts": hosts })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::Events;
+    use crate::model::{MsgKind, StoredMessage};
+    use std::io::Read;
+    use std::time::Instant;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn body_searches_run_alone_and_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db"), Events::default()).unwrap();
+        // 4 MiB each once inflated: seconds of work for one search.
+        let mut body = Vec::new();
+        flate2::read::GzEncoder::new(std::io::repeat(b'a').take(4 << 20), Default::default())
+            .read_to_end(&mut body)
+            .unwrap();
+        for _ in 0..1000 {
+            let id = store.new_flow_id();
+            store.insert_flow(Flow {
+                id,
+                ..Default::default()
+            });
+            let head = b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n".to_vec();
+            let msg = StoredMessage {
+                head,
+                body: body.clone(),
+                truncated: false,
+            };
+            store.put_message(id, MsgKind::Response, msg);
+        }
+        store.count().await.unwrap();
+        let filter = || FlowFilter {
+            q: Some("nowhere".into()),
+            search_bodies: true,
+            ..Default::default()
+        };
+        let search = BodySearch::default();
+        let limit = Duration::from_millis(300);
+        let start = Instant::now();
+        let (a, b) = tokio::join!(
+            search.run(&store, filter(), limit),
+            search.run(&store, filter(), limit)
+        );
+        for r in [a, b] {
+            let ApiError(status, text) = r.unwrap_err();
+            assert_eq!(status, 503);
+            assert!(text.contains("stopped after"), "{text}");
+        }
+        // One after the other, and the queries themselves have ended.
+        assert!(start.elapsed() >= limit * 2, "{:?}", start.elapsed());
+        drop(
+            timeout(Duration::from_secs(2), search.0.acquire())
+                .await
+                .expect("still running"),
+        );
+        // A caller that goes away stops its query too.
+        assert!(
+            timeout(limit, search.run(&store, filter(), SEARCH_LIMIT))
+                .await
+                .is_err()
+        );
+        drop(
+            timeout(Duration::from_secs(2), search.0.acquire())
+                .await
+                .expect("still running"),
+        );
+        // The interrupted connection is as good as new.
+        let few = FlowFilter {
+            method: Some("NONE".into()),
+            ..filter()
+        };
+        assert_eq!(
+            search.run(&store, few, SEARCH_LIMIT).await.ok().unwrap().1,
+            0
+        );
+        store.close();
+    }
 }

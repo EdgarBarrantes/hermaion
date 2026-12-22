@@ -54,8 +54,8 @@ export type WsMessage = {
   /** In an event only the start of the payload. */
   data_b64: string;
   len: number;
-  /** Bytes recorded. */
-  stored?: number;
+  /** Bytes recorded: less than `len` means the frame was cut when it was recorded. */
+  stored: number;
 };
 
 export type InterceptItem = {
@@ -72,8 +72,19 @@ export type HeldItem = Omit<InterceptItem, 'message'> & { message: Message | nul
 export type InterceptState = {
   enabled: boolean;
   responses: boolean;
-  scope_only?: boolean;
+  scope_only: boolean;
+  /** Rises by one with every change of the queue or the switches. */
+  seq: number;
+  queued: number;
+  /** Let through because the queue was full, since intercept was switched on. */
+  passed: number;
   queue: HeldItem[];
+};
+
+/** One change of the queue, as `intercept.changed` says it. */
+export type InterceptStep = Omit<InterceptState, 'queue'> & {
+  added: Omit<InterceptItem, 'message'> | null;
+  removed: number[];
 };
 
 export type ScopeRule = {
@@ -176,7 +187,7 @@ export type ServerEvent =
   | { type: 'flows.cleared' }
   | { type: 'ws.message'; message: WsMessage }
   | { type: 'ws.more'; flow_id: number }
-  | { type: 'intercept.changed'; enabled: boolean; responses: boolean; queue: Omit<InterceptItem, 'message'>[] }
+  | ({ type: 'intercept.changed' } & InterceptStep)
   | { type: 'intruder.progress'; attack: Attack; result: AttackResult | null }
   | { type: 'scope.changed' | 'rules.changed' | 'settings.changed' };
 

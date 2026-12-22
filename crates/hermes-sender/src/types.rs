@@ -61,6 +61,11 @@ impl Target {
         self.host.trim_start_matches('[').trim_end_matches(']')
     }
 
+    /// Whether [`host`](Self::host) is one a send accepts, to refuse a bad one up front.
+    pub fn has_valid_host(&self) -> bool {
+        self.check_host().is_ok()
+    }
+
     pub(crate) fn check_host(&self) -> Result<(), Fail> {
         let ipv6 = |h: &str| {
             let (address, zone) = match h.split_once('%') {
