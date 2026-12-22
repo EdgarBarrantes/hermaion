@@ -59,6 +59,13 @@ Rules:
   plus `--remote-debugging-port=9222` and `playwright-core` from `/repo/ui/node_modules`
   (`chromium.connectOverCDP`), or `--headless=new --screenshot=/work/out/x.png` for one picture.
   In the box `chromium` already carries `--no-sandbox`; never use that flag anywhere else.
+- The launcher's browser has no debugging port, so a scripted browser is a second Chromium.
+  Its own background requests show in History too: before you blame Hermes for one, check which
+  browser made it (only requests from the launcher's browser count against Hermes).
+- For a long UI session keep one driver script running in the box (`$S run mine1 sh -c 'setsid
+  node /work/in/driver.mjs > /work/out/driver.log 2>&1 &'`) that holds the browser open and runs
+  step files you `put` one after another, with a screenshot after each step.
+- `get mine1 /work/out <dir>` creates `<dir>/out/`.
 - A flow can take up to a second to show in `/api/flows` after the response arrived.
 - The UI is at `http://127.0.0.1:9081/`. Drive it with a scripted browser and LOOK at the
   screenshots (`get` them, then read them): a screen you did not see is a screen you did not
