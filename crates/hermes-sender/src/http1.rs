@@ -3,12 +3,17 @@
 
 use crate::message::{head_end_from, parse_head, Head};
 use crate::types::{ErrorKind, Exchange, Fail};
-use bytes::{Bytes, BytesMut};
+use bytes::{BufMut, Bytes, BytesMut};
 use std::io;
 use std::time::Instant;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-const MAX_HEAD: usize = 1024 * 1024;
+/// Head, interim heads and trailers of one response, together.
+pub(crate) const MAX_HEAD: usize = 1024 * 1024;
+/// A line of a chunked body may be this long even when little of [`MAX_HEAD`] is left.
+const MIN_LINE: usize = 16 * 1024;
+/// Most bytes taken from the socket at once, so little can pile up past the end of a response.
+const READ_SIZE: usize = 16 * 1024;
 const MAX_INTERIM: usize = 32;
 /// Bytes discarded past `max_body` before giving up on the rest.
 const DRAIN_LIMIT: u64 = 64 * 1024 * 1024;
@@ -16,7 +21,7 @@ const DRAIN_LIMIT: u64 = 64 * 1024 * 1024;
 #[derive(Default)]
 pub(crate) struct Accumulator {
     pub head: BytesMut,
-    pub body: BytesMut,
+    pub body: Vec<u8>,
     pub trailers: BytesMut,
     pub interim: Vec<Bytes>,
     pub status: Option<u16>,
@@ -36,31 +41,56 @@ impl Accumulator {
         }
     }
 
+    /// How much more head, interim or trailer data this response may have.
+    pub fn head_room(&self) -> usize {
+        let interim: usize = self.interim.iter().map(Bytes::len).sum();
+        MAX_HEAD.saturating_sub(self.head.len() + interim + self.trailers.len())
+    }
+
     /// Returns false once enough has been discarded that reading should stop.
     pub fn push_body(&mut self, data: &[u8]) -> bool {
         self.seen += data.len() as u64;
         let room = self.max_body - self.body.len();
-        self.body.extend_from_slice(&data[..data.len().min(room)]);
+        let keep = &data[..data.len().min(room)];
+        let needed = self.body.len() + keep.len();
+        if needed > self.body.capacity() {
+            // Doubling, but never past the cap.
+            let capacity = needed.max(self.body.capacity().saturating_mul(2).min(self.max_body));
+            self.body.reserve_exact(capacity - self.body.len());
+        }
+        self.body.extend_from_slice(keep);
         if data.len() > room {
             self.truncated = true;
         }
-        self.seen <= self.max_body as u64 + DRAIN_LIMIT
+        self.seen <= (self.max_body as u64).saturating_add(DRAIN_LIMIT)
     }
 
+    /// The pieces are copied out of the read buffer, so that a result which is kept around does
+    /// not keep more memory than its length.
     pub fn move_into(mut self, ex: &mut Exchange) {
         // A head that never completed is still useful partial data.
         if self.head.is_empty() && self.status.is_none() {
+            let room = self.head_room();
             self.head = std::mem::take(&mut self.buf);
+            self.head.truncate(room);
         }
-        ex.head = self.head.freeze();
-        ex.body = self.body.freeze();
-        ex.trailers = self.trailers.freeze();
+        ex.head = Bytes::copy_from_slice(&self.head);
+        self.body.shrink_to_fit();
+        ex.body = self.body.into();
+        ex.trailers = Bytes::copy_from_slice(&self.trailers);
         ex.interim = self.interim;
         ex.status = self.status;
         ex.truncated = self.truncated;
         ex.body_bytes_seen = self.seen;
-        ex.leftover = self.buf.freeze();
+        ex.leftover = Bytes::copy_from_slice(&self.buf);
     }
+}
+
+fn too_large() -> Fail {
+    Fail::new(
+        ErrorKind::Malformed,
+        "response head, interim responses and trailers exceed 1 MiB",
+    )
 }
 
 fn read_error(e: io::Error) -> Fail {
@@ -74,8 +104,8 @@ fn read_error(e: io::Error) -> Fail {
 
 /// Reads more into `acc.buf`. `Ok(false)` is end of stream.
 async fn fill<R: AsyncRead + Unpin>(r: &mut R, acc: &mut Accumulator) -> Result<bool, Fail> {
-    acc.buf.reserve(16 * 1024);
-    match r.read_buf(&mut acc.buf).await {
+    acc.buf.reserve(READ_SIZE);
+    match r.read_buf(&mut (&mut acc.buf).limit(READ_SIZE)).await {
         Ok(0) => Ok(false),
         Ok(_) => {
             acc.first_byte.get_or_insert_with(Instant::now);
@@ -107,14 +137,15 @@ async fn read_line<R: AsyncRead + Unpin>(
     r: &mut R,
     acc: &mut Accumulator,
 ) -> Result<BytesMut, Fail> {
+    let limit = acc.head_room().max(MIN_LINE);
     let mut scanned = 0;
     loop {
         if let Some(i) = acc.buf[scanned..].iter().position(|&b| b == b'\n') {
             return Ok(acc.buf.split_to(scanned + i + 1));
         }
         scanned = acc.buf.len();
-        if scanned > MAX_HEAD {
-            return Err(Fail::new(ErrorKind::Malformed, "line too long"));
+        if scanned > limit {
+            return Err(too_large());
         }
         fill_or_reset(r, acc, "the chunked body").await?;
     }
@@ -164,16 +195,26 @@ fn framing(method: &[u8], status: u16, head: &Head<'_>) -> Framing {
         };
     }
     // Conflicting lengths: the first one wins. An unreadable one means read to close.
-    match head.values("content-length").next() {
-        Some(v) if !v.is_empty() && v.iter().all(u8::is_ascii_digit) => std::str::from_utf8(v)
+    head.values("content-length")
+        .next()
+        .and_then(content_length)
+        .map_or(Framing::Close, Framing::Length)
+}
+
+/// A number, or a list that repeats one number (`2, 2`), as when duplicate headers were joined.
+fn content_length(value: &[u8]) -> Option<u64> {
+    let mut lengths = value.split(|&b| b == b',').map(|v| {
+        std::str::from_utf8(v.trim_ascii())
             .ok()
-            .and_then(|s| s.parse().ok())
-            .map_or(Framing::Close, Framing::Length),
-        _ => Framing::Close,
-    }
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|s| s.parse::<u64>().ok())
+    });
+    let first = lengths.next()??;
+    lengths.all(|l| l == Some(first)).then_some(first)
 }
 
 async fn read_head<R: AsyncRead + Unpin>(r: &mut R, acc: &mut Accumulator) -> Result<(), Fail> {
+    let room = acc.head_room();
     let mut scanned = 0;
     loop {
         // Fail fast on something that is clearly not HTTP.
@@ -185,12 +226,15 @@ async fn read_head<R: AsyncRead + Unpin>(r: &mut R, acc: &mut Accumulator) -> Re
             ));
         }
         if let Some(end) = head_end_from(&acc.buf, scanned) {
+            if end > room {
+                return Err(too_large());
+            }
             acc.head = acc.buf.split_to(end);
             return Ok(());
         }
         scanned = acc.buf.len();
-        if scanned > MAX_HEAD {
-            return Err(Fail::new(ErrorKind::Malformed, "response head too large"));
+        if scanned > room {
+            return Err(too_large());
         }
         if !fill(r, acc).await? {
             let message = if acc.buf.is_empty() {
@@ -252,8 +296,8 @@ async fn read_chunked<R: AsyncRead + Unpin>(r: &mut R, acc: &mut Accumulator) ->
         if matches!(&line[..], b"\r\n" | b"\n") {
             return Ok(());
         }
-        if acc.trailers.len() + line.len() > MAX_HEAD {
-            return Err(Fail::new(ErrorKind::Malformed, "trailers too large"));
+        if line.len() > acc.head_room() {
+            return Err(too_large());
         }
         acc.trailers.extend_from_slice(&line);
     }
@@ -277,7 +321,7 @@ pub(crate) async fn read_response<R: AsyncRead + Unpin>(
                     "too many interim responses",
                 ));
             }
-            let interim = std::mem::take(&mut acc.head).freeze();
+            let interim = Bytes::copy_from_slice(&std::mem::take(&mut acc.head));
             acc.interim.push(interim);
             acc.status = None;
             continue;

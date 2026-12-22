@@ -79,6 +79,11 @@ non-loopback address.
    as well as https) goes through a `CONNECT` tunnel to the target, so the request bytes cannot
    steer it to another host. A target host containing `/ @ ? #`, whitespace or control bytes is
    refused. One response keeps at most 1 MiB of head, interim responses and trailers together.
+   Over HTTP/2 a request whose path or `Host` would be rewritten on the wire is refused, server
+   push is off, and `CONNECT` is refused. The recorded request is what was really written: an
+   upload cut short by an early response shows short. A body with more than 5 content codings
+   is not decoded. An attack keeps at most 128 MiB of finished results waiting, which lowers
+   the real concurrency when the body cap is large.
 
 ## Messages
 

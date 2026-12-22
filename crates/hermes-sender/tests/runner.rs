@@ -201,3 +201,56 @@ async fn content_length_follows_the_payload() {
     assert_eq!(r.outcome.unwrap().status, Some(204));
     assert!(rx.await.unwrap().ends_with(b"6\r\n\r\nq=long"));
 }
+
+/// Review finding 5.
+#[tokio::test]
+async fn finding_5_stop_after_a_pause_ends_a_long_delay() {
+    let (port, _) = server(|_| Some(0)).await;
+    for gap in [100, 0] {
+        let control = AttackControl::new();
+        let mut stream = attack(port, 10, 1, 6000, &control);
+        assert_eq!(stream.next().await.unwrap().n, 1);
+        control.pause();
+        tokio::time::sleep(Duration::from_millis(gap)).await;
+        control.stop();
+        let end = tokio::time::timeout(Duration::from_secs(1), stream.next()).await;
+        assert!(end.expect("stop was ignored").is_none());
+    }
+}
+
+/// Review finding 8: with 30,000 headers over HTTP/2 the send used to panic, and the results
+/// vanished. The panic itself is covered by a unit test in `runner.rs`.
+#[tokio::test]
+async fn finding_8_every_planned_request_gives_a_result() {
+    let mut template = "GET / HTTP/1.1\r\nHost: lab\r\nA: §x§\r\n"
+        .as_bytes()
+        .to_vec();
+    for i in 0..30_000 {
+        template.extend_from_slice(format!("x{i}: a\r\n").as_bytes());
+    }
+    template.extend_from_slice(b"\r\n");
+    let (l, port) = listen().await;
+    drop(l);
+    let mut stream = run_attack(
+        http(port),
+        &template,
+        AttackMode::Sniper,
+        vec![vec!["a".into(), "b".into()]],
+        1,
+        0,
+        SendOptions {
+            http2: true,
+            ..options()
+        },
+        AttackControl::new(),
+    )
+    .unwrap();
+    for (n, payload) in [(1, "a"), (2, "b")] {
+        let r = stream.next().await.expect("a result for every request");
+        assert_eq!((r.n, r.position), (n, Some(0)));
+        assert_eq!(r.payloads, [payload]);
+        assert!(!r.request.is_empty());
+        assert_eq!(r.outcome.unwrap_err().kind, ErrorKind::Invalid);
+    }
+    assert!(stream.next().await.is_none());
+}

@@ -62,6 +62,24 @@ fn content_length_rules() {
     }
 }
 
+/// Review finding 1: smuggling requests carry both headers on purpose.
+#[test]
+fn finding_1_transfer_encoding_leaves_content_length_alone() {
+    for request in [
+        &b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 6\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nGPOST / HTTP/1.1\r\n\r\n"[..],
+        b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 4\r\n\r\n5c\r\nGPOST / HTTP/1.1\r\n\r\n0\r\n\r\n",
+        b"POST / HTTP/1.1\r\nContent-Length: 6\r\ntransfer-ENCODING : xchunked\r\n\r\nabc",
+        b"POST / HTTP/1.1\nContent-Length: 6\nTransfer-Encoding:\n\nabc",
+    ] {
+        assert_eq!(
+            update_content_length(request),
+            request,
+            "{}",
+            String::from_utf8_lossy(request)
+        );
+    }
+}
+
 fn gzip(data: &[u8]) -> Vec<u8> {
     let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     e.write_all(data).unwrap();

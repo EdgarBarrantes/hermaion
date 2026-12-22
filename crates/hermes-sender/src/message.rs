@@ -102,9 +102,11 @@ pub fn parse_head(head: &[u8]) -> Head<'_> {
 
 /// Makes `Content-Length` match the body, changing nothing else.
 ///
+/// * A request with any `Transfer-Encoding` header is returned unchanged, `Content-Length`
+///   included: request smuggling needs the two to disagree.
 /// * The first `Content-Length` line has its value replaced; later duplicates stay as given.
 /// * With none, one is added as the last header if the body is not empty, or the method is
-///   POST, PUT or PATCH. It is never added when a `Transfer-Encoding` header is present.
+///   POST, PUT or PATCH.
 /// * A request with no blank line after the headers is returned unchanged.
 pub fn update_content_length(raw: &[u8]) -> Vec<u8> {
     let Some(end) = head_end(raw) else {
@@ -112,6 +114,9 @@ pub fn update_content_length(raw: &[u8]) -> Vec<u8> {
     };
     let body_len = raw.len() - end;
     let head = parse_head(&raw[..end]);
+    if head.headers.iter().any(|h| h.is("transfer-encoding")) {
+        return raw.to_vec();
+    }
     let length = body_len.to_string();
 
     if let Some(h) = head.headers.iter().find(|h| h.is("content-length")) {
@@ -138,7 +143,7 @@ pub fn update_content_length(raw: &[u8]) -> Vec<u8> {
         .next()
         .unwrap_or_default();
     let wants_body = [b"POST".as_slice(), b"PUT", b"PATCH"].contains(&method);
-    if head.headers.iter().any(|h| h.is("transfer-encoding")) || (body_len == 0 && !wants_body) {
+    if body_len == 0 && !wants_body {
         return raw.to_vec();
     }
     let blank = if raw[..end].ends_with(b"\r\n") { 2 } else { 1 };

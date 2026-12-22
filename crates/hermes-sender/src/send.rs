@@ -1,5 +1,5 @@
 use crate::http1::{read_response, Accumulator};
-use crate::message::{head_end, parse_head, update_content_length};
+use crate::message::{head_end_from, parse_head, update_content_length};
 use crate::types::{ErrorKind, Exchange, Fail, Scheme, SendError, SendOptions, Target};
 use crate::{http2, tls};
 use bytes::Bytes;
@@ -20,10 +20,15 @@ fn ms(since: Instant) -> u64 {
 /// Sends one request on a fresh connection and reads one response.
 ///
 /// **HTTP/1.1** (default): the bytes are written exactly as given; nothing is validated, so
-/// malformed and ambiguous requests go out untouched. The only edits, both reflected in
-/// [`Exchange::request`], are `Content-Length` when `update_content_length` is set, and the
-/// absolute-form request target when a plain `http` request goes through an upstream proxy.
+/// malformed and ambiguous requests go out untouched. The only edit, reflected in
+/// [`Exchange::request`], is `Content-Length` when `update_content_length` is set.
 /// The request method (first word) decides HEAD handling.
+///
+/// Both ways, an upload that is cut short (an early response and then 1 s without finishing, a
+/// timeout, an error) shortens [`Exchange::request`] to what was really sent.
+///
+/// The connection goes to `target` and nowhere else: through an upstream proxy it is always a
+/// `CONNECT` tunnel, and a target host that is not a plain name or address is refused.
 ///
 /// **HTTP/2** (`http2: true`) is a translation, not a byte copy. Limits: header names are
 /// lowercased; `Host` becomes `:authority`; connection-specific headers (`Connection` and the
@@ -31,20 +36,22 @@ fn ms(since: Instant) -> u64 {
 /// other than `trailers`) are dropped; repeated headers are grouped by name; pseudo-header
 /// order is fixed by the `h2` library; lines without a colon are dropped; methods, names,
 /// values or paths that are not legal in HTTP are refused with [`ErrorKind::Invalid`]; a
-/// chunked body is sent as its literal bytes. HTTP/2 downgrade smuggling payloads (CR/LF in
-/// values, forbidden headers) therefore cannot be produced here.
+/// chunked body is sent as its literal bytes; `CONNECT` is refused; a `Host` or request target
+/// that would go out rewritten (a `/` in `Host`, a `#` in the path) is refused with
+/// [`ErrorKind::Invalid`]. HTTP/2 downgrade smuggling payloads (CR/LF in values, forbidden
+/// headers) therefore cannot be produced here.
 pub async fn send(
     target: &Target,
     raw_request: &[u8],
     options: &SendOptions,
 ) -> Result<Exchange, SendError> {
     let start = Instant::now();
-    let deadline = tokio::time::Instant::now() + options.total_timeout;
     let mut ex = Exchange::default();
     let mut acc = Accumulator::new(options.max_body);
 
-    let result = match tokio::time::timeout_at(
-        deadline,
+    // `timeout` copes with durations too large to add to the clock.
+    let result = match tokio::time::timeout(
+        options.total_timeout,
         run(target, raw_request, options, start, &mut ex, &mut acc),
     )
     .await
@@ -84,7 +91,8 @@ async fn run(
     ex: &mut Exchange,
     acc: &mut Accumulator,
 ) -> Result<(), Fail> {
-    let mut request = if options.update_content_length {
+    target.check_host()?;
+    let request = if options.update_content_length {
         update_content_length(raw)
     } else {
         raw.to_vec()
@@ -99,43 +107,56 @@ async fn run(
     } else {
         None
     };
-    let tunnel = target.scheme == Scheme::Https || options.http2;
-    if proxy.is_some() && !tunnel {
-        request = absolute_form(request, target);
-    }
 
     let limit = options.connect_timeout;
-    let stream: Box<dyn Stream> = tokio::time::timeout(
-        limit,
-        connect(target, options, proxy.as_ref(), tunnel, start, ex),
-    )
-    .await
-    .map_err(|_| {
-        Fail::new(
-            ErrorKind::Timeout,
-            format!("connect timeout of {} ms exceeded", limit.as_millis()),
-        )
-    })??;
+    let stream: Box<dyn Stream> =
+        tokio::time::timeout(limit, connect(target, options, proxy.as_ref(), start, ex))
+            .await
+            .map_err(|_| {
+                Fail::new(
+                    ErrorKind::Timeout,
+                    format!("connect timeout of {} ms exceeded", limit.as_millis()),
+                )
+            })??;
 
     match prepared {
         Some(prepared) => {
             ex.request = prepared.rendered.clone();
-            http2::exchange(stream, prepared, acc).await
+            http2::exchange(stream, prepared, acc, &mut ex.request).await
         }
         None => {
             let request = Bytes::from(request);
             ex.request = request.clone();
-            exchange_http1(stream, &request, acc).await
+            exchange_http1(stream, request, acc, &mut ex.request).await
         }
     }
 }
 
+/// Cuts the reported request down to what was written, however the exchange ends (including being
+/// dropped by the total timeout).
+struct Written<'a> {
+    request: &'a mut Bytes,
+    len: usize,
+}
+
+impl Drop for Written<'_> {
+    fn drop(&mut self) {
+        self.request.truncate(self.len);
+    }
+}
+
 /// Writes and reads at the same time, so an early response to a large request is not lost.
+/// `shown` holds the whole request, and is cut if not all of it gets written.
 async fn exchange_http1(
     stream: Box<dyn Stream>,
-    request: &[u8],
+    request: Bytes,
     acc: &mut Accumulator,
+    shown: &mut Bytes,
 ) -> Result<(), Fail> {
+    let mut written = Written {
+        request: shown,
+        len: 0,
+    };
     let method = request
         .split(|&b| b == b' ')
         .next()
@@ -143,20 +164,28 @@ async fn exchange_http1(
         .to_vec();
     let (mut reader, mut writer) = tokio::io::split(stream);
     let write = async {
-        writer.write_all(request).await?;
-        writer.flush().await
+        while written.len < request.len() {
+            let n = writer.write(&request[written.len..]).await?;
+            if n == 0 {
+                return Err(std::io::Error::from(std::io::ErrorKind::WriteZero));
+            }
+            // TLS buffers what it accepts; it counts once it has left.
+            writer.flush().await?;
+            written.len += n;
+        }
+        Ok(())
     };
     let read = read_response(&mut reader, acc, &method);
     tokio::pin!(write, read);
-    let mut written = None;
+    let mut write_result = None;
     let result = loop {
         tokio::select! {
             biased;
-            w = &mut write, if written.is_none() => written = Some(w),
+            w = &mut write, if write_result.is_none() => write_result = Some(w),
             r = &mut read => break r,
         }
     };
-    match written {
+    match write_result {
         // The response arrived first: still try to get every byte out.
         None if result.is_ok() => {
             let _ = tokio::time::timeout(Duration::from_secs(1), write).await;
@@ -201,27 +230,10 @@ fn parse_proxy(text: &str) -> Result<Proxy, Fail> {
     })
 }
 
-/// `GET /x HTTP/1.1` becomes `GET http://host:port/x HTTP/1.1`; other shapes are left alone.
-fn absolute_form(request: Vec<u8>, target: &Target) -> Vec<u8> {
-    let Some(space) = request.iter().position(|&b| b == b' ' || b == b'\n') else {
-        return request;
-    };
-    if request[space] != b' ' || request.get(space + 1) != Some(&b'/') {
-        return request;
-    }
-    let prefix = format!("http://{}", target.authority());
-    let mut out = Vec::with_capacity(request.len() + prefix.len());
-    out.extend_from_slice(&request[..=space]);
-    out.extend_from_slice(prefix.as_bytes());
-    out.extend_from_slice(&request[space + 1..]);
-    out
-}
-
 async fn connect(
     target: &Target,
     options: &SendOptions,
     proxy: Option<&Proxy>,
-    tunnel: bool,
     start: Instant,
     ex: &mut Exchange,
 ) -> Result<Box<dyn Stream>, Fail> {
@@ -247,7 +259,7 @@ async fn connect(
     }
     let Some(mut tcp) = tcp else { return Err(last) };
     let _ = tcp.set_nodelay(true);
-    if proxy.is_some() && tunnel {
+    if proxy.is_some() {
         open_tunnel(&mut tcp, target).await?;
     }
     ex.timings.connect_ms = Some(ms(start));
@@ -274,36 +286,38 @@ async fn connect(
     Ok(Box::new(stream))
 }
 
+/// Asks the proxy for a tunnel to the target. Bytes after the reply belong to the tunnel (an h2
+/// server speaks first), so nothing past its blank line is read.
 async fn open_tunnel(tcp: &mut TcpStream, target: &Target) -> Result<(), Fail> {
     let authority = target.authority();
     let request = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n");
-    let io = |e: std::io::Error| Fail::new(ErrorKind::Connect, format!("proxy CONNECT: {e}"));
+    let fail = |m: String| Fail::new(ErrorKind::Connect, m);
+    let io = |e: std::io::Error| fail(format!("proxy CONNECT: {e}"));
     tcp.write_all(request.as_bytes()).await.map_err(io)?;
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 1024];
-    let end = loop {
-        let n = tcp.read(&mut chunk).await.map_err(io)?;
-        if n == 0 || buf.len() > 64 * 1024 {
-            return Err(Fail::new(ErrorKind::Connect, "proxy closed during CONNECT"));
+    let mut reply = Vec::new();
+    while head_end_from(&reply, reply.len().saturating_sub(1)).is_none() {
+        if reply.len() >= 64 * 1024 {
+            return Err(fail("the proxy's reply to CONNECT is too long".into()));
         }
-        buf.extend_from_slice(&chunk[..n]);
-        if let Some(end) = head_end(&buf) {
-            break end;
+        // One byte at a time: the reply is short and this happens once per connection.
+        let mut byte = [0u8];
+        if tcp.read(&mut byte).await.map_err(io)? == 0 {
+            return Err(fail("proxy closed during CONNECT".into()));
         }
-    };
-    let line = parse_head(&buf[..end]).start_line;
+        reply.push(byte[0]);
+    }
+    let line = parse_head(&reply).start_line;
     let code = line.split(|&b| b == b' ').nth(1).unwrap_or_default();
     if !(line.starts_with(b"HTTP/") && code.len() == 3 && code[0] == b'2') {
-        return Err(Fail::new(
-            ErrorKind::Connect,
-            format!("proxy refused CONNECT: {}", String::from_utf8_lossy(line)),
-        ));
-    }
-    if end != buf.len() {
-        return Err(Fail::new(
-            ErrorKind::Connect,
-            "proxy sent data after CONNECT",
-        ));
+        let hint = if target.port == 443 {
+            ""
+        } else {
+            " (some proxies allow CONNECT to port 443 only)"
+        };
+        return Err(fail(format!(
+            "proxy refused CONNECT to {authority}: {}{hint}",
+            String::from_utf8_lossy(line)
+        )));
     }
     Ok(())
 }

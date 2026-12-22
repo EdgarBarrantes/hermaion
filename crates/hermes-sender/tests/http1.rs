@@ -260,7 +260,8 @@ async fn refused_dns_reset_and_garbage() {
     assert_eq!(err.kind, ErrorKind::Connect);
 
     let mut target = http(1);
-    target.host = "bad host name".into();
+    // An over-long label: refused by the resolver without a query.
+    target.host = "x".repeat(300);
     let err = send(&target, GET, &options()).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::Dns);
 
@@ -309,29 +310,35 @@ async fn early_response_to_a_large_request() {
 }
 
 #[tokio::test]
-async fn upstream_proxy_absolute_form_for_http() {
-    let wire: &[u8] = b"GET http://lab.invalid:81/p?q=1 HTTP/1.1\r\nHost: lab.invalid\r\n\r\n";
-    let (port, rx) = scripted(
-        wire.len(),
-        vec![b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()],
-        After::Close,
-    )
-    .await;
+async fn upstream_proxy_connect_for_http() {
+    let request: &[u8] = b"GET /p?q=1 HTTP/1.1\r\nHost: lab.invalid\r\n\r\n";
+    let (l, port) = listen().await;
+    let server = tokio::spawn(async move {
+        let mut s = accept(&l).await;
+        let connect = read_head(&mut s).await;
+        s.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            .await
+            .unwrap();
+        let got = read_head(&mut s).await;
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+        (connect, got)
+    });
     let opts = SendOptions {
         upstream_proxy: Some(format!("http://127.0.0.1:{port}")),
         ..options()
     };
     // The name never resolves: only the proxy is contacted.
     let target = hermes_sender::Target::new(hermes_sender::Scheme::Http, "lab.invalid", 81);
-    let ex = send(
-        &target,
-        b"GET /p?q=1 HTTP/1.1\r\nHost: lab.invalid\r\n\r\n",
-        &opts,
-    )
-    .await
-    .unwrap();
-    assert_eq!(rx.await.unwrap(), wire);
-    assert_eq!(&ex.request[..], wire);
+    let ex = send(&target, request, &opts).await.unwrap();
+    let (connect, got) = server.await.unwrap();
+    assert_eq!(
+        connect,
+        b"CONNECT lab.invalid:81 HTTP/1.1\r\nHost: lab.invalid:81\r\n\r\n"
+    );
+    assert_eq!(got, request);
+    assert_eq!(&ex.request[..], request);
 }
 
 #[tokio::test]
@@ -383,4 +390,162 @@ async fn upstream_proxy_refusal() {
     let err = send(&https(443), GET, &opts).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::Connect);
     assert!(err.message.contains("403"));
+}
+
+/// Review finding 3: head, interim responses and trailers share 1 MiB.
+#[tokio::test]
+async fn finding_3_interim_heads_and_trailers_share_one_budget() {
+    const MIB: usize = 1024 * 1024;
+    let filler = |start: &str, len: usize| {
+        let mut v = start.as_bytes().to_vec();
+        v.resize(len - 4, b'a');
+        v.extend_from_slice(b"\r\n\r\n");
+        v
+    };
+    let ok = |len| filler("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nX: ", len);
+    let early = |len| filler("HTTP/1.1 103 Early Hints\r\nX: ", len);
+    let chunked = |len| filler("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nX: ", len);
+    let kept = |ex: &hermes_sender::Exchange| {
+        ex.head.len() + ex.trailers.len() + ex.interim.iter().map(|b| b.len()).sum::<usize>()
+    };
+
+    let flood = [early(1_000_000).repeat(32), ok(100), b"ok".to_vec()].concat();
+    let trailers = [
+        chunked(600_000),
+        b"2\r\nok\r\n0\r\nT: ".to_vec(),
+        filler("", 600_000),
+    ]
+    .concat();
+    let many_trailers = [
+        chunked(600_000),
+        b"2\r\nok\r\n0\r\n".to_vec(),
+        b"T: 1\r\n".repeat(100_000),
+        b"\r\n".to_vec(),
+    ]
+    .concat();
+    let interim_then_head = [early(600_000), ok(600_000), b"ok".to_vec()].concat();
+    for response in [
+        flood,
+        trailers,
+        many_trailers,
+        interim_then_head,
+        ok(MIB + 1),
+    ] {
+        let err = round(GET, &[&response], After::Hold, options())
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Malformed, "{err}");
+        assert!(err.message.contains("1 MiB"), "{err}");
+        assert!(kept(&err.partial) <= MIB, "kept {}", kept(&err.partial));
+        assert!(kept(&err.partial) >= 500_000);
+        assert!(err.partial.leftover.len() <= MIB);
+    }
+
+    // Exactly the budget is fine, also when a chunked body follows.
+    for response in [
+        [early(MIB / 2), ok(MIB / 2), b"ok".to_vec()].concat(),
+        [chunked(MIB), b"2\r\nok\r\n0\r\n\r\n".to_vec()].concat(),
+    ] {
+        let ex = round(GET, &[&response], After::Hold, options())
+            .await
+            .unwrap();
+        assert_eq!(&ex.body[..], b"ok");
+        assert_eq!(kept(&ex), MIB);
+    }
+}
+
+/// Review finding 11: the largest values mean "no limit". Run in debug and in release.
+#[tokio::test]
+async fn finding_11_extreme_option_values() {
+    // More than the 64 MiB that is discarded past a real limit.
+    let len = 70 * 1024 * 1024;
+    let mut response = format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\n\r\n").into_bytes();
+    response.resize(response.len() + len, b'a');
+    let opts = SendOptions {
+        max_body: usize::MAX,
+        total_timeout: Duration::MAX,
+        connect_timeout: Duration::MAX,
+        ..options()
+    };
+    let ex = round(GET, &[&response], After::Close, opts).await.unwrap();
+    assert_eq!(ex.body.len(), len);
+    assert!(!ex.truncated);
+
+    // A drain that gives up says so.
+    let opts = SendOptions {
+        max_body: 10,
+        total_timeout: Duration::from_secs(20),
+        ..options()
+    };
+    let ex = round(GET, &[&response], After::Hold, opts).await.unwrap();
+    assert_eq!(ex.body.len(), 10);
+    assert!(ex.truncated && ex.body_bytes_seen < len as u64);
+}
+
+/// Review finding 14.
+#[tokio::test]
+async fn finding_14_content_length_list_of_equal_values() {
+    let opts = || SendOptions {
+        total_timeout: Duration::from_millis(700),
+        ..options()
+    };
+    for value in ["2, 2", "2,2 ,\t2"] {
+        let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {value}\r\n\r\nok");
+        let ex = round(GET, &[response.as_bytes()], After::Hold, opts())
+            .await
+            .unwrap_or_else(|e| panic!("{value}: {e}"));
+        assert_eq!(&ex.body[..], b"ok");
+    }
+    // Anything else in a list is still unreadable: read to close.
+    for value in ["2, 3", "2,", ", 2", "2, x"] {
+        let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {value}\r\n\r\nokay");
+        let ex = round(GET, &[response.as_bytes()], After::Close, opts())
+            .await
+            .unwrap();
+        assert_eq!(&ex.body[..], b"okay", "{value}");
+    }
+}
+
+/// Review finding 12, the HTTP/1.1 side: an upload that is cut short is reported as cut, whether
+/// the server answered early, the send timed out, or the connection broke.
+#[tokio::test]
+async fn finding_12_a_cut_upload_shows_only_what_was_written() {
+    for (reply, timeout_ms) in [
+        (
+            &b"HTTP/1.1 413 Too Large\r\nContent-Length: 0\r\n\r\n"[..],
+            5000,
+        ),
+        (b"", 300),
+    ] {
+        let (l, port) = listen().await;
+        let server = tokio::spawn(async move {
+            let mut s = accept(&l).await;
+            let mut got = read_head(&mut s).await;
+            s.write_all(reply).await.unwrap();
+            // Reads nothing until the client has given up, then all that was on its way.
+            tokio::time::sleep(Duration::from_millis(1800)).await;
+            let _ = s.read_to_end(&mut got).await;
+            got
+        });
+        let mut request = b"POST / HTTP/1.1\r\nContent-Length: 20000000\r\n\r\n".to_vec();
+        request.extend((0..20_000_000u32).map(|i| (i % 251) as u8));
+        let opts = SendOptions {
+            total_timeout: Duration::from_millis(timeout_ms),
+            ..options()
+        };
+        let shown = match send(&http(port), &request, &opts).await {
+            Ok(ex) => {
+                assert_eq!(ex.status, Some(413));
+                ex.request
+            }
+            Err(e) => {
+                assert_eq!(e.kind, ErrorKind::Timeout);
+                e.partial.request
+            }
+        };
+        let got = server.await.unwrap();
+        assert!(got.len() < request.len(), "the upload was not cut");
+        assert_eq!(shown.len(), got.len());
+        assert!(shown == got && request.starts_with(&shown));
+    }
 }

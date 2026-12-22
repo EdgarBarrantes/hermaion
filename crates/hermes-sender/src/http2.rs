@@ -5,8 +5,17 @@ use crate::message::{parse_head, split_message};
 use crate::types::{ErrorKind, Fail, Target};
 use bytes::Bytes;
 use http::{HeaderName, HeaderValue, Method, Request, Uri};
-use std::time::Instant;
-use tokio::io::{AsyncRead, AsyncWrite};
+use std::io;
+use std::pin::Pin;
+use std::task::{ready, Context, Poll};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::watch;
+
+/// Cap on a response header list (and on trailers), as for an HTTP/1.1 head.
+const MAX_HEADER_LIST: u32 = 1024 * 1024;
+/// How long an unfinished upload may continue after the response is complete (as HTTP/1.1).
+const UPLOAD_GRACE: Duration = Duration::from_secs(1);
 
 pub(crate) struct Prepared {
     request: Request<()>,
@@ -33,6 +42,11 @@ pub(crate) fn prepare(raw: &[u8], target: &Target) -> Result<Prepared, Fail> {
         _ => rest,
     };
     let method = Method::from_bytes(method_bytes).map_err(|_| invalid("bad method"))?;
+    if method == Method::CONNECT {
+        return Err(invalid(
+            "CONNECT has no path or scheme in HTTP/2, so it would not go out as written",
+        ));
+    }
     let mut path = std::str::from_utf8(path_bytes)
         .map_err(|_| invalid("request target is not UTF-8"))?
         .to_string();
@@ -63,9 +77,7 @@ pub(crate) fn prepare(raw: &[u8], target: &Target) -> Result<Prepared, Fail> {
     if !(path.starts_with('/') || path == "*") {
         return Err(invalid("request target must start with /"));
     }
-    let uri: Uri = format!("{}://{authority}{}", target.scheme.as_str(), path)
-        .parse()
-        .map_err(|e| invalid(format!("bad URI: {e}")))?;
+    let uri = wire_uri(target, &authority, &path)?;
 
     let nominated: Vec<Vec<u8>> = head
         .values("connection")
@@ -94,7 +106,10 @@ pub(crate) fn prepare(raw: &[u8], target: &Target) -> Result<Prepared, Fail> {
         }
         let name = HeaderName::from_bytes(&lower).map_err(|_| invalid("bad header name"))?;
         let value = HeaderValue::from_bytes(h.value).map_err(|_| invalid("bad header value"))?;
-        request.headers_mut().append(name, value);
+        request
+            .headers_mut()
+            .try_append(name, value)
+            .map_err(|_| invalid("too many headers"))?;
     }
 
     let mut rendered = Vec::with_capacity(raw.len());
@@ -115,6 +130,31 @@ pub(crate) fn prepare(raw: &[u8], target: &Target) -> Result<Prepared, Fail> {
     })
 }
 
+/// The URI `h2` builds the pseudo-headers from. Parsing may split, move or drop bytes (a `/` in
+/// `Host`, a `#` in the path), so anything that would not go out exactly as shown is refused.
+fn wire_uri(target: &Target, authority: &str, path: &str) -> Result<Uri, Fail> {
+    // Built from parts, not from one string: that also expresses `OPTIONS *`.
+    let uri = Uri::builder()
+        .scheme(target.scheme.as_str())
+        .authority(authority)
+        .path_and_query(path)
+        .build()
+        .map_err(|e| invalid(format!("bad URI: {e}")))?;
+    let wire_authority = uri.authority().map_or("", |a| a.as_str());
+    let wire_path = uri.path_and_query().map_or("", |p| p.as_str());
+    if wire_authority != authority {
+        return Err(invalid(format!(
+            "host {authority:?} would go out as {wire_authority:?}"
+        )));
+    }
+    if wire_path != path {
+        return Err(invalid(format!(
+            "request target {path:?} would go out as {wire_path:?}"
+        )));
+    }
+    Ok(uri)
+}
+
 fn write_headers(out: &mut Vec<u8>, headers: &http::HeaderMap) {
     for (name, value) in headers {
         out.extend_from_slice(name.as_str().as_bytes());
@@ -125,7 +165,8 @@ fn write_headers(out: &mut Vec<u8>, headers: &http::HeaderMap) {
 }
 
 fn h2_error(e: h2::Error) -> Fail {
-    let kind = if e.is_io() || e.is_reset() || e.is_go_away() {
+    // A reset or GOAWAY that `h2` raised itself means the peer broke the protocol or a limit.
+    let kind = if e.is_io() || e.is_remote() {
         ErrorKind::Reset
     } else {
         ErrorKind::Malformed
@@ -141,20 +182,139 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// Follows the frames `h2` writes and publishes how many DATA payload bytes have been flushed.
+/// The client sends one stream and never pads, so that is how much of the body has left.
+struct Counted<S> {
+    io: S,
+    header: [u8; 9],
+    header_len: usize,
+    /// Bytes left of the current payload, or of the connection preface.
+    left: usize,
+    in_data: bool,
+    data: usize,
+    flushed: watch::Sender<usize>,
+}
+
+impl<S> Counted<S> {
+    fn new(io: S, flushed: watch::Sender<usize>) -> Self {
+        Counted {
+            io,
+            header: [0; 9],
+            header_len: 0,
+            left: b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".len(),
+            in_data: false,
+            data: 0,
+            flushed,
+        }
+    }
+
+    fn count(&mut self, mut written: &[u8]) {
+        while !written.is_empty() {
+            if self.left > 0 {
+                let n = self.left.min(written.len());
+                self.left -= n;
+                if self.in_data {
+                    self.data += n;
+                }
+                written = &written[n..];
+                continue;
+            }
+            let n = (9 - self.header_len).min(written.len());
+            self.header[self.header_len..self.header_len + n].copy_from_slice(&written[..n]);
+            self.header_len += n;
+            written = &written[n..];
+            if self.header_len == 9 {
+                let [a, b, c, kind, ..] = self.header;
+                self.left = u32::from_be_bytes([0, a, b, c]) as usize;
+                self.in_data = kind == 0;
+                self.header_len = 0;
+            }
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Counted<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Counted<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let n = ready!(Pin::new(&mut self.io).poll_write(cx, buf))?;
+        self.count(&buf[..n]);
+        Poll::Ready(Ok(n))
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        ready!(Pin::new(&mut self.io).poll_flush(cx))?;
+        let data = self.data;
+        self.flushed
+            .send_if_modified(|old| std::mem::replace(old, data) != data);
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
+/// Cuts the rendered request down to the body bytes that left, however the exchange ends
+/// (including being dropped by the total timeout).
+struct Trim<'a> {
+    request: &'a mut Bytes,
+    head_len: usize,
+    sent: watch::Receiver<usize>,
+}
+
+impl Drop for Trim<'_> {
+    fn drop(&mut self) {
+        let keep = self.head_len + *self.sent.borrow();
+        self.request.truncate(keep);
+    }
+}
+
+/// Sends the prepared request and reads the response into `acc`.
+///
+/// `request` holds the rendering of the whole request. A response may arrive before the upload
+/// is over; the upload then gets one more second. If it is still unfinished (or the exchange
+/// fails or times out), `request` is cut after the last body byte that was actually written, so a
+/// cut upload shows as a body shorter than the one given (and than any `Content-Length`).
 pub(crate) async fn exchange<S>(
     stream: S,
     prepared: Prepared,
     acc: &mut Accumulator,
+    request: &mut Bytes,
 ) -> Result<(), Fail>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (client, connection) = h2::client::handshake(stream).await.map_err(h2_error)?;
+    let body_len = prepared.body.len();
+    let (flushed, mut sent) = watch::channel(0);
+    let _trim = Trim {
+        request,
+        head_len: prepared.rendered.len() - body_len,
+        sent: sent.clone(),
+    };
+    let (client, connection) = h2::client::Builder::new()
+        .enable_push(false)
+        .max_header_list_size(MAX_HEADER_LIST)
+        .handshake::<_, Bytes>(Counted::new(stream, flushed))
+        .await
+        .map_err(h2_error)?;
     let _driver = AbortOnDrop(tokio::spawn(async move {
         let _ = connection.await;
     }));
     let mut client = client.ready().await.map_err(h2_error)?;
-    let end = prepared.body.is_empty();
+    let end = body_len == 0;
     let (response, mut send_stream) = client
         .send_request(prepared.request, end)
         .map_err(h2_error)?;
@@ -171,6 +331,22 @@ where
     head.extend_from_slice(b"\r\n");
     acc.head.extend_from_slice(&head);
 
+    read_body(&mut body, acc).await?;
+
+    if !end {
+        // Both streams stay alive here: dropping them would cancel the upload.
+        let _ = tokio::time::timeout(UPLOAD_GRACE, async {
+            tokio::select! {
+                _ = sent.wait_for(|&n| n >= body_len) => {}
+                _ = std::future::poll_fn(|cx| send_stream.poll_reset(cx)) => {}
+            }
+        })
+        .await;
+    }
+    Ok(())
+}
+
+async fn read_body(body: &mut h2::RecvStream, acc: &mut Accumulator) -> Result<(), Fail> {
     while let Some(chunk) = body.data().await {
         let chunk = chunk.map_err(h2_error)?;
         let _ = body.flow_control().release_capacity(chunk.len());
@@ -181,6 +357,13 @@ where
     if let Some(trailers) = body.trailers().await.map_err(h2_error)? {
         let mut out = Vec::new();
         write_headers(&mut out, &trailers);
+        // Head, interim responses and trailers share one budget (rule 9).
+        if out.len() > acc.head_room() {
+            return Err(Fail::new(
+                ErrorKind::Malformed,
+                "HTTP/2: head and trailers together exceed 1 MiB",
+            ));
+        }
         acc.trailers.extend_from_slice(&out);
     }
     Ok(())
