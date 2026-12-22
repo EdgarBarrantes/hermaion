@@ -30,7 +30,11 @@ it yourself unless the brief says to, another agent may be building.
   plus `--cacert <(curl -s http://127.0.0.1:<app>/api/ca.pem)` for https. Chrome:
   `--proxy-server=127.0.0.1:<proxy> --proxy-bypass-list="<-loopback>"` with a temporary
   `--user-data-dir`, `--headless=new` when you only need traffic.
-- REST writes need `-H 'X-Hermes: 1'`.
+- Every `/api` request needs `-H 'X-Hermes: 1'`, GETs included (not the CA download).
+- **A real browser talks to the internet by itself** (updates, accounts, fonts), and through the
+  proxy that traffic leaves the machine. Run every Chrome you start inside a network namespace
+  that has only loopback: start the lab, Hermes and Chrome together under
+  `unshare -Urn sh -c 'ip link set lo up; ...'`. Never start a proxied browser outside one.
 - The UI is at `http://127.0.0.1:<app>/`. Drive it with headless Chrome and LOOK at screenshots:
   a screen you did not see is a screen you did not test.
 - MCP is at `http://127.0.0.1:<app>/mcp` (streamable HTTP, JSON-RPC: `initialize`, `tools/list`,

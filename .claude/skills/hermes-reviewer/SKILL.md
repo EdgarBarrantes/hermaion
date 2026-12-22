@@ -41,8 +41,22 @@ A finding is confirmed when you made it happen: a failing test you wrote in a te
 against a copy you started on free ports, a script against the lab. Say which. If you could not
 run it, mark it `plausible` and say what stopped you. For memory findings measure with a
 counting global allocator, not by eye. Run overflow and limit cases in both debug and release:
-the results differ. A second Vite dev server in a copy of `ui/` needs `--bypass-lock`. Do not report what you only suspect from
+the results differ. A second Vite dev server in a copy of `ui/` needs `--bypass-lock`. An in-process counting allocator also counts
+the test's own clients: run the client in another process or subtract it. For odd host names
+use `*.localhost` names and loopback literals: documentation addresses (192.0.2.x) and `.test`
+names still leave the machine. To test a non-loopback bind without touching the network, use
+`unshare -rn` with a dummy interface. `curl --noproxy '*'` overrides `-x`. Start the release
+and test builds before you start reading: they take minutes. Do not report what you only suspect from
 reading without marking it so. Localhost only, free ports, stop what you started by pid.
+
+## Checking a fix
+
+A fix is new code: verify it like a finding, not like a promise. Re-run the original trigger
+yourself, and read the fixer's test before trusting its name. Then look at what the fix cost or
+opened: test any claim about "what was sent" or "what was received" over TLS as well as plain
+TCP (they buffer differently), measure the speed of any loop the fix changed (a decoder made
+safe by taking tiny steps may now be ten times slower), and try the inputs next to the trigger,
+not only the trigger. Build large fixtures in release.
 
 ## Findings format
 

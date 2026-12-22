@@ -40,6 +40,12 @@ for learning and practising web security, on labs and on targets the user is all
 - **Secrets stay unseen.** Never print, read or quote `.env` files, tokens or keys. The CA
   private key is a secret: never log it, never serve it, file mode 0600.
 - **Do not commit or push.** The coordinator commits after checking your work.
+- **Your own temp folder.** Make one with `mktemp -d` inside the session scratchpad and keep
+  everything there. Never delete or overwrite a path in the scratchpad you did not create:
+  other agents keep their files next to yours.
+- **A real browser reaches the internet by itself.** Start Chrome only inside a network
+  namespace with loopback alone (`unshare -Urn sh -c 'ip link set lo up; ...'`, with the lab and
+  Hermes started inside it too).
 - **Stop only what you started,** by pid. Never `pkill hermes` or kill by name.
 - **No em dashes** in code comments, UI copy, docs or reports.
 - **No network at runtime** beyond the user's own traffic: no telemetry, no fonts or scripts
@@ -47,6 +53,9 @@ for learning and practising web security, on labs and on targets the user is all
 - Rust: stable toolchain, rustls with the `ring` provider (there is no clang, so no aws-lc),
   rusqlite `bundled`. A panic in one connection must never take the process down. Nothing on the
   proxy hot path waits on disk or on a global lock.
+- Every queue, buffer, cache and channel has a bound in bytes and a stated behaviour when it is
+  full (back pressure, drop with a count, or refuse). Every wait on a peer has a timeout. A
+  hostile page or server must not be able to grow memory or hold a connection without limit.
 - UI: original design (never an imitation of another product's look), dense and keyboard driven,
   smooth with 100,000 history rows, relative `/api` URLs, `X-Hermes: 1` on every non-GET.
 
