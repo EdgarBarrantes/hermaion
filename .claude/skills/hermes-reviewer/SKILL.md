@@ -45,8 +45,10 @@ the results differ. A second Vite dev server in a copy of `ui/` needs `--bypass-
 the test's own clients: run the client in another process or subtract it. For odd host names
 use `*.localhost` names and loopback literals: documentation addresses (192.0.2.x) and `.test`
 names still leave the machine. To test a non-loopback bind without touching the network, use
-`unshare -rn` with a dummy interface. `curl --noproxy '*'` overrides `-x`. Start the release
-and test builds before you start reading: they take minutes. Do not report what you only suspect from
+`unshare -rn` with a dummy interface. `curl --noproxy '*'` overrides `-x`. To run Hermes with
+a browser or with anything that could reach out, use the no-network box:
+`.claude/skills/hermes-tester/session.sh up <name> <your binary>` (see the tester skill). Start the release
+and test builds (`cargo build --release`, `cargo test --no-run`) before you start reading: they take minutes. Do not report what you only suspect from
 reading without marking it so. Localhost only, free ports, stop what you started by pid.
 
 ## Checking a fix

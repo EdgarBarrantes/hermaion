@@ -11,8 +11,8 @@ for learning and practising web security, on labs and on targets the user is all
 
 ## Before writing anything
 
-1. Read `docs/ARCHITECTURE.md`. It is the contract between backend, UI and MCP: layout, the seven
-   fixed rules, message format, types, REST, events, MCP tools.
+1. Read `docs/ARCHITECTURE.md`. It is the contract between backend, UI and MCP: layout, the nine
+   fixed rules, message format, types, REST, events. The MCP tools are in `docs/MCP.md`.
 2. Know your territory. The brief names the paths you own. Other agents are usually working in
    the same checkout at the same time, so a file outside your paths is not yours to edit, even to
    fix something obvious. Report it instead.
@@ -33,7 +33,7 @@ for learning and practising web security, on labs and on targets the user is all
 
 - **Localhost only.** Tests, smoke tests and try-outs never send traffic to any host but
   loopback. Never use ports 9080 or 9081 (the owner may be running a copy): pick free ports.
-- **The seven rules in the contract are fixed.** Above all: loopback binds by default, the app
+- **The nine rules in the contract are fixed.** Above all: loopback binds by default, the app
   listener's Host/Origin/`X-Hermes` defence, scope enforcement for MCP-driven sends, and sending
   the user's bytes untouched. A feature that needs one of them loosened is reported, not built.
 - **No sudo, no apt.** Missing a tool: say so in the report. The owner installs toolchains.
@@ -43,9 +43,12 @@ for learning and practising web security, on labs and on targets the user is all
 - **Your own temp folder.** Make one with `mktemp -d` inside the session scratchpad and keep
   everything there. Never delete or overwrite a path in the scratchpad you did not create:
   other agents keep their files next to yours.
-- **A real browser reaches the internet by itself.** Start Chrome only inside a network
-  namespace with loopback alone (`unshare -Urn sh -c 'ip link set lo up; ...'`, with the lab and
-  Hermes started inside it too).
+- **A real browser reaches the internet by itself.** Run a browser, and any Hermes it talks
+  to, only in a box with no network: `.claude/skills/hermes-tester/session.sh` (`up`, `run`,
+  `put`, `get`, `down`; the tester skill has the table of addresses) starts Hermes and the lab
+  in a container with loopback alone. Pass your own build as the second argument of `up`. The
+  repo's own browser tests (`pnpm e2e`, the `inside_the_namespace` tests) isolate themselves
+  with a loopback-only namespace and may run as they are.
 - **Stop only what you started,** by pid. Never `pkill hermes` or kill by name.
 - **No em dashes** in code comments, UI copy, docs or reports.
 - **No network at runtime** beyond the user's own traffic: no telemetry, no fonts or scripts
@@ -57,7 +60,7 @@ for learning and practising web security, on labs and on targets the user is all
   full (back pressure, drop with a count, or refuse). Every wait on a peer has a timeout. A
   hostile page or server must not be able to grow memory or hold a connection without limit.
 - UI: original design (never an imitation of another product's look), dense and keyboard driven,
-  smooth with 100,000 history rows, relative `/api` URLs, `X-Hermes: 1` on every non-GET.
+  smooth with 100,000 history rows, relative `/api` URLs, `X-Hermes: 1` on every `/api` request, GETs included.
 
 ## Done means checked
 
