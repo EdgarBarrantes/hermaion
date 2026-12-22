@@ -183,7 +183,8 @@ impl Drop for AbortOnDrop {
 }
 
 /// Follows the frames `h2` writes and publishes how many DATA payload bytes have been flushed.
-/// The client sends one stream and never pads, so that is how much of the body has left.
+/// The client sends one stream at a time and never pads, so the growth during a request is how
+/// much of its body has left.
 struct Counted<S> {
     io: S,
     header: [u8; 9],
@@ -273,56 +274,88 @@ struct Trim<'a> {
     request: &'a mut Bytes,
     head_len: usize,
     sent: watch::Receiver<usize>,
+    /// Flushed on the connection before this request.
+    before: usize,
 }
 
 impl Drop for Trim<'_> {
     fn drop(&mut self) {
-        let keep = self.head_len + *self.sent.borrow();
+        let keep = self.head_len + (*self.sent.borrow() - self.before);
         self.request.truncate(keep);
     }
 }
 
-/// Sends the prepared request and reads the response into `acc`.
-///
-/// `request` holds the rendering of the whole request. A response may arrive before the upload
-/// is over; the upload then gets one more second. If it is still unfinished (or the exchange
-/// fails or times out), `request` is cut after the last body byte that was actually written, so a
-/// cut upload shows as a body shorter than the one given (and than any `Content-Length`).
-pub(crate) async fn exchange<S>(
-    stream: S,
-    prepared: Prepared,
-    acc: &mut Accumulator,
-    request: &mut Bytes,
-) -> Result<(), Fail>
+/// An open HTTP/2 connection. It carries one stream at a time.
+pub(crate) struct H2Conn {
+    client: h2::client::SendRequest<Bytes>,
+    /// DATA payload bytes flushed over the life of the connection.
+    sent: watch::Receiver<usize>,
+    driver: AbortOnDrop,
+}
+
+impl H2Conn {
+    pub fn open(&self) -> bool {
+        !self.driver.0.is_finished()
+    }
+}
+
+pub(crate) async fn handshake<S>(stream: S) -> Result<H2Conn, Fail>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let body_len = prepared.body.len();
-    let (flushed, mut sent) = watch::channel(0);
-    let _trim = Trim {
-        request,
-        head_len: prepared.rendered.len() - body_len,
-        sent: sent.clone(),
-    };
+    let (flushed, sent) = watch::channel(0);
     let (client, connection) = h2::client::Builder::new()
         .enable_push(false)
         .max_header_list_size(MAX_HEADER_LIST)
         .handshake::<_, Bytes>(Counted::new(stream, flushed))
         .await
         .map_err(h2_error)?;
-    let _driver = AbortOnDrop(tokio::spawn(async move {
+    let driver = AbortOnDrop(tokio::spawn(async move {
         let _ = connection.await;
     }));
-    let mut client = client.ready().await.map_err(h2_error)?;
+    Ok(H2Conn {
+        client,
+        sent,
+        driver,
+    })
+}
+
+/// The failure, and whether it was the connection (not this one stream) that failed.
+fn broken(e: h2::Error) -> (Fail, bool) {
+    let dead = e.is_io() || e.is_go_away();
+    (h2_error(e), dead)
+}
+
+/// Sends the prepared request on a new stream and reads the response into `acc`. `Ok(true)` if
+/// the connection may carry another: the whole request left and the response ended.
+///
+/// `request` holds the rendering of the whole request. A response may arrive before the upload
+/// is over; the upload then gets one more second. If it is still unfinished (or the exchange
+/// fails or times out), `request` is cut after the last body byte that was actually written, so a
+/// cut upload shows as a body shorter than the one given (and than any `Content-Length`).
+pub(crate) async fn exchange(
+    conn: &mut H2Conn,
+    prepared: Prepared,
+    acc: &mut Accumulator,
+    request: &mut Bytes,
+) -> Result<bool, (Fail, bool)> {
+    let body_len = prepared.body.len();
+    let mut sent = conn.sent.clone();
+    let before = *sent.borrow();
+    let _trim = Trim {
+        request,
+        head_len: prepared.rendered.len() - body_len,
+        sent: sent.clone(),
+        before,
+    };
+    let mut client = conn.client.clone().ready().await.map_err(broken)?;
     let end = body_len == 0;
-    let (response, mut send_stream) = client
-        .send_request(prepared.request, end)
-        .map_err(h2_error)?;
+    let (response, mut send_stream) = client.send_request(prepared.request, end).map_err(broken)?;
     if !end {
         // A server may answer and reset before taking the whole body; the response still counts.
         let _ = send_stream.send_data(prepared.body, true);
     }
-    let response = response.await.map_err(h2_error)?;
+    let response = response.await.map_err(broken)?;
     acc.first_byte = Some(Instant::now());
     let (parts, mut body) = response.into_parts();
     acc.status = Some(parts.status.as_u16());
@@ -331,19 +364,20 @@ where
     head.extend_from_slice(b"\r\n");
     acc.head.extend_from_slice(&head);
 
-    read_body(&mut body, acc).await?;
+    read_body(&mut body, acc).await.map_err(|f| (f, false))?;
 
     if !end {
         // Both streams stay alive here: dropping them would cancel the upload.
         let _ = tokio::time::timeout(UPLOAD_GRACE, async {
             tokio::select! {
-                _ = sent.wait_for(|&n| n >= body_len) => {}
+                _ = sent.wait_for(|&n| n - before >= body_len) => {}
                 _ = std::future::poll_fn(|cx| send_stream.poll_reset(cx)) => {}
             }
         })
         .await;
     }
-    Ok(())
+    let uploaded = *sent.borrow() - before >= body_len;
+    Ok(uploaded && body.is_end_stream())
 }
 
 async fn read_body(body: &mut h2::RecvStream, acc: &mut Accumulator) -> Result<(), Fail> {

@@ -31,6 +31,10 @@ pub(crate) struct Accumulator {
     pub max_body: usize,
     /// Read from the socket and not yet consumed.
     pub buf: BytesMut,
+    /// The body was read to the end its own framing marks (not to a close).
+    pub delimited: bool,
+    /// A chunk framing line did not end in CRLF.
+    sloppy: bool,
 }
 
 impl Accumulator {
@@ -54,8 +58,17 @@ impl Accumulator {
         let keep = &data[..data.len().min(room)];
         let needed = self.body.len() + keep.len();
         if needed > self.body.capacity() {
-            // Doubling, but never past the cap.
-            let capacity = needed.max(self.body.capacity().saturating_mul(2).min(self.max_body));
+            // Doubling, but from half the cap straight to the cap: old and new buffer together
+            // never exceed one and a half times the cap.
+            let doubled = needed.max(self.body.capacity().saturating_mul(2));
+            let half = self.max_body / 2;
+            let capacity = if doubled <= half {
+                doubled
+            } else if needed <= half {
+                half
+            } else {
+                self.max_body
+            };
             self.body.reserve_exact(capacity - self.body.len());
         }
         self.body.extend_from_slice(keep);
@@ -82,7 +95,8 @@ impl Accumulator {
         ex.status = self.status;
         ex.truncated = self.truncated;
         ex.body_bytes_seen = self.seen;
-        ex.leftover = Bytes::copy_from_slice(&self.buf);
+        // A line that was given up on can have piled up much more than one read's worth.
+        ex.leftover = Bytes::copy_from_slice(&self.buf[..self.buf.len().min(READ_SIZE)]);
     }
 }
 
@@ -268,6 +282,7 @@ async fn read_chunked<R: AsyncRead + Unpin>(r: &mut R, acc: &mut Accumulator) ->
             .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()))
             .and_then(|s| u64::from_str_radix(s, 16).ok())
             .ok_or_else(|| Fail::new(ErrorKind::Malformed, "bad chunk size"))?;
+        acc.sloppy |= !line.ends_with(b"\r\n");
         if left == 0 {
             break;
         }
@@ -280,6 +295,7 @@ async fn read_chunked<R: AsyncRead + Unpin>(r: &mut R, acc: &mut Accumulator) ->
             }
         }
         let end = read_line(r, acc).await?;
+        acc.sloppy |= &end[..] != b"\r\n";
         if !matches!(&end[..], b"\r\n" | b"\n") {
             return Err(Fail::new(
                 ErrorKind::Malformed,
@@ -292,11 +308,21 @@ async fn read_chunked<R: AsyncRead + Unpin>(r: &mut R, acc: &mut Accumulator) ->
         if acc.buf.is_empty() && !fill(r, acc).await? {
             return Ok(());
         }
-        let line = read_line(r, acc).await?;
+        // What is refused is dropped: these bytes are not past the end of the response.
+        let line = match read_line(r, acc).await {
+            Ok(line) => line,
+            Err(f) => {
+                acc.buf.clear();
+                return Err(f);
+            }
+        };
+        acc.sloppy |= !line.ends_with(b"\r\n");
         if matches!(&line[..], b"\r\n" | b"\n") {
+            acc.delimited = !acc.sloppy;
             return Ok(());
         }
         if line.len() > acc.head_room() {
+            acc.buf.clear();
             return Err(too_large());
         }
         acc.trailers.extend_from_slice(&line);
@@ -339,6 +365,7 @@ pub(crate) async fn read_response<R: AsyncRead + Unpin>(
                     break;
                 }
             }
+            acc.delimited = left == 0;
         }
         Framing::Chunked => read_chunked(r, acc).await?,
         Framing::Close => loop {

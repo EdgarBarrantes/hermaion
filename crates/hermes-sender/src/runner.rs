@@ -2,7 +2,8 @@
 
 use crate::http1::MAX_HEAD;
 use crate::intruder::{AttackError, AttackMode, PlannedRequest, Requests, Template};
-use crate::send::send;
+use crate::pool::Pool;
+use crate::send::{send_with, unix_ms};
 use crate::types::{ErrorKind, Exchange, SendError, SendOptions, Target};
 use std::future::Future;
 use std::pin::Pin;
@@ -82,6 +83,8 @@ pub struct AttackResult {
     /// the exchange.
     pub request: Vec<u8>,
     pub outcome: Result<Exchange, SendError>,
+    /// Wall-clock time the request's send started, in milliseconds since the Unix epoch.
+    pub started_ms: u64,
 }
 
 type Outcome = Result<Exchange, SendError>;
@@ -89,6 +92,8 @@ type Outcome = Result<Exchange, SendError>;
 struct Task {
     /// Kept here too, so that a task that panics still gives a result.
     planned: Arc<PlannedRequest>,
+    /// When it was handed to a worker; used if the send gives no time of its own.
+    spawned_ms: u64,
     /// The permit is the result's share of [`WINDOW_BYTES`], freed when the result is taken.
     handle: JoinHandle<(Outcome, OwnedSemaphorePermit)>,
 }
@@ -130,7 +135,17 @@ impl AttackStream {
                     Poll::Pending => return Poll::Pending,
                 };
                 let planned = task.planned.clone();
+                let spawned_ms = task.spawned_ms;
                 self.current = None;
+                let started_ms = match &outcome {
+                    Ok(ex) => ex.timings.started_ms,
+                    Err(e) => e.partial.timings.started_ms,
+                };
+                let started_ms = if started_ms == 0 {
+                    spawned_ms
+                } else {
+                    started_ms
+                };
                 let planned = Arc::unwrap_or_clone(planned);
                 return Poll::Ready(Some(AttackResult {
                     n: planned.n,
@@ -138,6 +153,7 @@ impl AttackStream {
                     position: planned.position,
                     request: planned.request,
                     outcome,
+                    started_ms,
                 }));
             }
             match self.receiver.poll_recv(cx) {
@@ -160,14 +176,18 @@ impl futures_core::Stream for AttackStream {
 /// Starts an attack. Must be called inside a tokio runtime.
 ///
 /// `concurrency` is clamped to 1..=50; `delay_ms` is the minimum gap between the starts of two
-/// requests. Every request opens its own connection. A failed request is a result like any
-/// other and does not stop the attack. There is no scope check or rate limit here.
+/// requests. Every request opens its own connection unless
+/// [`reuse_connections`](SendOptions::reuse_connections) is set; then at most `concurrency`
+/// connections are kept. A failed request is a result like any other and does not stop the
+/// attack. There is no scope check or rate limit here.
 ///
 /// Results come in order of `n`: a slow request holds back later ones, and after four times
 /// `concurrency` results are waiting, no new request starts until it finishes.
 ///
-/// Memory: requests in flight and results not yet taken from the stream hold at most 128 MiB
-/// together, whatever the concurrency. A request sets aside room for its largest possible
+/// Memory: requests in flight and results not yet taken from the stream keep at most 128 MiB
+/// together, whatever the concurrency. The peak can be higher for a moment, up to half as much
+/// again (192 MiB), because a body buffer that grows holds the old and the new one while it is
+/// copied. A request sets aside room for its largest possible
 /// result (`max_body` + 1 MiB of head + twice its own size) before it starts, and gives back
 /// what it did not use when it finishes. So a large `max_body` lowers the real concurrency:
 /// 50 at once fit with a `max_body` of 1 MiB, 11 with 10 MiB. A request that could need more
@@ -187,7 +207,11 @@ pub fn run_attack(
     let total = requests.total();
     let concurrency = concurrency.clamp(1, 50);
     let (sender, receiver) = mpsc::channel(concurrency * WINDOW_PER_WORKER);
+    let pool = options
+        .reuse_connections
+        .then(|| Arc::new(Pool::new(concurrency, options.reuse_max_idle)));
     tokio::spawn(schedule(
+        pool,
         Arc::new(target),
         requests,
         concurrency,
@@ -203,7 +227,9 @@ pub fn run_attack(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn schedule(
+    pool: Option<Arc<Pool>>,
     target: Arc<Target>,
     requests: Requests,
     concurrency: usize,
@@ -229,6 +255,10 @@ async fn schedule(
                 let slot = sender.reserve().await.ok()?;
                 let share = budget.clone().acquire_many_owned(most as u32).await.ok()?;
                 loop {
+                    // Nothing is held open through a pause.
+                    if let (Some(pool), AttackState::Paused) = (&pool, *state.borrow()) {
+                        pool.clear();
+                    }
                     // This marks a stop as seen, so `changed` below would not report it.
                     let now = *state.wait_for(|s| *s != AttackState::Paused).await.ok()?;
                     if now == AttackState::Stopped { return None; }
@@ -239,9 +269,13 @@ async fn schedule(
                             continue;
                         }
                     };
-                    tokio::select! {
-                        _ = tokio::time::sleep_until(earliest) => {}
-                        _ = state.changed() => {}
+                    // Not even a look at the timer when no wait is due: it rounds up to
+                    // the next millisecond.
+                    if Instant::now() < earliest {
+                        tokio::select! {
+                            _ = tokio::time::sleep_until(earliest) => {}
+                            _ = state.changed() => {}
+                        }
                     }
                     let now = *state.borrow_and_update();
                     match now {
@@ -258,25 +292,32 @@ async fn schedule(
         };
         earliest = Instant::now() + delay;
         let planned = Arc::new(planned);
+        let spawned_ms = unix_ms();
         let handle = tokio::spawn(perform(
+            pool.clone(),
             target.clone(),
             planned.clone(),
             options.clone(),
             share,
             permit,
         ));
-        slot.send(Task { planned, handle });
+        slot.send(Task {
+            planned,
+            spawned_ms,
+            handle,
+        });
     }
 }
 
 async fn perform(
+    pool: Option<Arc<Pool>>,
     target: Arc<Target>,
     planned: Arc<PlannedRequest>,
     options: Arc<SendOptions>,
     mut share: OwnedSemaphorePermit,
     _permit: OwnedSemaphorePermit,
 ) -> (Outcome, OwnedSemaphorePermit) {
-    let outcome = send(&target, &planned.request, &options).await;
+    let outcome = send_with(&target, &planned.request, &options, pool.as_deref()).await;
     // Twice the request: as planned and as sent (a cut upload still holds the whole buffer).
     let used = 2 * planned.request.len() + response_size(&outcome) + RESULT_OVERHEAD;
     drop(share.split(share.num_permits().saturating_sub(used)));
@@ -319,7 +360,12 @@ mod tests {
                 position: Some(0),
                 request: b"GET".to_vec(),
             });
-            assert!(sender.send(Task { planned, handle }).await.is_ok());
+            let task = Task {
+                planned,
+                spawned_ms: 7,
+                handle,
+            };
+            assert!(sender.send(task).await.is_ok());
         }
         drop(sender);
         let mut stream = AttackStream {
@@ -335,6 +381,7 @@ mod tests {
         );
         let err = r.outcome.unwrap_err();
         assert!(err.message.contains("internal error"), "{err}");
+        assert_eq!(r.started_ms, 7);
         let r = stream.next().await.unwrap();
         assert!(r.n == 2 && r.outcome.is_ok());
         assert!(stream.next().await.is_none());

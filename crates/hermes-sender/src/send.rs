@@ -1,23 +1,29 @@
 use crate::http1::{read_response, Accumulator};
 use crate::message::{head_end_from, parse_head, update_content_length};
+use crate::pool::{response_keeps_alive, reusable_request, Conn, Http1, Link, Pool, Stream};
 use crate::types::{ErrorKind, Exchange, Fail, Scheme, SendError, SendOptions, Target};
 use crate::{http2, tls};
 use bytes::Bytes;
 use rustls::pki_types::ServerName;
+use std::os::fd::AsFd;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
-
-trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 
 fn ms(since: Instant) -> u64 {
     since.elapsed().as_millis() as u64
 }
 
+pub(crate) fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
 /// Sends one request on a fresh connection and reads one response.
+/// [`SendOptions::reuse_connections`] has no effect here.
 ///
 /// **HTTP/1.1** (default): the bytes are written exactly as given; nothing is validated, so
 /// malformed and ambiguous requests go out untouched. The only edit, reflected in
@@ -45,14 +51,25 @@ pub async fn send(
     raw_request: &[u8],
     options: &SendOptions,
 ) -> Result<Exchange, SendError> {
+    send_with(target, raw_request, options, None).await
+}
+
+/// [`send`], over a kept connection from `pool` where one is fit for this request.
+pub(crate) async fn send_with(
+    target: &Target,
+    raw_request: &[u8],
+    options: &SendOptions,
+    pool: Option<&Pool>,
+) -> Result<Exchange, SendError> {
     let start = Instant::now();
     let mut ex = Exchange::default();
+    ex.timings.started_ms = unix_ms();
     let mut acc = Accumulator::new(options.max_body);
 
     // `timeout` copes with durations too large to add to the clock.
     let result = match tokio::time::timeout(
         options.total_timeout,
-        run(target, raw_request, options, start, &mut ex, &mut acc),
+        run(target, raw_request, options, pool, start, &mut ex, &mut acc),
     )
     .await
     {
@@ -87,48 +104,141 @@ async fn run(
     target: &Target,
     raw: &[u8],
     options: &SendOptions,
+    pool: Option<&Pool>,
     start: Instant,
     ex: &mut Exchange,
     acc: &mut Accumulator,
 ) -> Result<(), Fail> {
     target.check_host()?;
-    let request = if options.update_content_length {
+    let request = Bytes::from(if options.update_content_length {
         update_content_length(raw)
     } else {
         raw.to_vec()
-    };
+    });
     let proxy = options
         .upstream_proxy
         .as_deref()
         .map(parse_proxy)
         .transpose()?;
-    let prepared = if options.http2 {
-        Some(http2::prepare(&request, target)?)
-    } else {
-        None
+    let prepare = || {
+        options
+            .http2
+            .then(|| http2::prepare(&request, target))
+            .transpose()
     };
+    let mut prepared = prepare()?;
+    // An ambiguous request neither takes a kept connection nor leaves one behind.
+    let pool = pool.filter(|_| reusable_request(&request, options.http2));
+
+    if let Some(pool) = pool {
+        if let Some(mut conn) = pool.take().await {
+            ex.reused = true;
+            ex.tls = conn.tls.clone();
+            ex.remote_addr = conn.remote_addr.clone();
+            match transact(&mut conn.link, prepared.take(), &request, ex, acc).await {
+                Ok(keep) => {
+                    if keep {
+                        pool.put(conn).await;
+                    }
+                    return Ok(());
+                }
+                // Dead before a single byte of a response: once more, on a new connection.
+                Err(broken)
+                    if broken.dead
+                        && acc.first_byte.is_none()
+                        && acc.status.is_none()
+                        && acc.buf.is_empty() =>
+                {
+                    *acc = Accumulator::new(options.max_body);
+                    ex.request = Bytes::new();
+                    ex.tls = None;
+                    ex.remote_addr = None;
+                    ex.reused = false;
+                    ex.retried = true;
+                    prepared = prepare()?;
+                }
+                Err(broken) => return Err(broken.fail),
+            }
+        }
+    }
 
     let limit = options.connect_timeout;
-    let stream: Box<dyn Stream> =
-        tokio::time::timeout(limit, connect(target, options, proxy.as_ref(), start, ex))
-            .await
-            .map_err(|_| {
-                Fail::new(
-                    ErrorKind::Timeout,
-                    format!("connect timeout of {} ms exceeded", limit.as_millis()),
-                )
-            })??;
+    let (stream, probe) = tokio::time::timeout(
+        limit,
+        connect(target, options, proxy.as_ref(), pool.is_some(), start, ex),
+    )
+    .await
+    .map_err(|_| {
+        Fail::new(
+            ErrorKind::Timeout,
+            format!("connect timeout of {} ms exceeded", limit.as_millis()),
+        )
+    })??;
 
-    match prepared {
-        Some(prepared) => {
+    let link = match prepared {
+        Some(_) => Link::Http2(http2::handshake(stream).await?),
+        None => Link::Http1(Http1 { stream, probe }),
+    };
+    let mut conn = Conn {
+        link,
+        tls: ex.tls.clone(),
+        remote_addr: ex.remote_addr.clone(),
+    };
+    let keep = transact(&mut conn.link, prepared, &request, ex, acc)
+        .await
+        .map_err(|broken| broken.fail)?;
+    if let Some(pool) = pool.filter(|_| keep) {
+        pool.put(conn).await;
+    }
+    Ok(())
+}
+
+/// A failed exchange on an open connection.
+struct Broken {
+    fail: Fail,
+    /// The connection itself failed, as a kept one that the server closed would.
+    dead: bool,
+}
+
+/// One request and response on an open connection. `Ok(true)` if it may carry another.
+/// `prepared` is the HTTP/2 form of the request, there exactly for an HTTP/2 connection.
+async fn transact(
+    link: &mut Link,
+    prepared: Option<http2::Prepared>,
+    request: &Bytes,
+    ex: &mut Exchange,
+    acc: &mut Accumulator,
+) -> Result<bool, Broken> {
+    match (link, prepared) {
+        (Link::Http2(conn), Some(prepared)) => {
             ex.request = prepared.rendered.clone();
-            http2::exchange(stream, prepared, acc, &mut ex.request).await
+            match http2::exchange(conn, prepared, acc, &mut ex.request).await {
+                Ok(complete) => Ok(complete && !acc.truncated),
+                Err((fail, dead)) => Err(Broken { fail, dead }),
+            }
         }
-        None => {
-            let request = Bytes::from(request);
+        (Link::Http1(conn), None) => {
             ex.request = request.clone();
-            exchange_http1(stream, request, acc, &mut ex.request).await
+            let uploaded = exchange_http1(&mut conn.stream, request.clone(), acc, &mut ex.request)
+                .await
+                .map_err(|fail| Broken {
+                    dead: fail.kind == ErrorKind::Reset,
+                    fail,
+                })?;
+            Ok(uploaded
+                && conn.probe.is_some()
+                && acc.delimited
+                && !acc.truncated
+                && acc.buf.is_empty()
+                && acc.interim.is_empty()
+                && acc
+                    .status
+                    .is_some_and(|status| response_keeps_alive(&acc.head, status)))
         }
+        _ => Err(Broken {
+            fail: Fail::new(ErrorKind::Invalid, "kept connection of the other protocol"),
+            dead: false,
+        }),
     }
 }
 
@@ -145,14 +255,18 @@ impl Drop for Written<'_> {
     }
 }
 
+/// Most request bytes handed to the connection before they are flushed and counted.
+const WRITE_SIZE: usize = 16 * 1024;
+
 /// Writes and reads at the same time, so an early response to a large request is not lost.
 /// `shown` holds the whole request, and is cut if not all of it gets written.
+/// `Ok(true)` if all of it was written before the response was complete.
 async fn exchange_http1(
-    stream: Box<dyn Stream>,
+    stream: &mut Box<dyn Stream>,
     request: Bytes,
     acc: &mut Accumulator,
     shown: &mut Bytes,
-) -> Result<(), Fail> {
+) -> Result<bool, Fail> {
     let mut written = Written {
         request: shown,
         len: 0,
@@ -165,7 +279,10 @@ async fn exchange_http1(
     let (mut reader, mut writer) = tokio::io::split(stream);
     let write = async {
         while written.len < request.len() {
-            let n = writer.write(&request[written.len..]).await?;
+            // A TLS record at a time: given more, TLS takes megabytes and the flush that counts
+            // them may never end.
+            let end = request.len().min(written.len + WRITE_SIZE);
+            let n = writer.write(&request[written.len..end]).await?;
             if n == 0 {
                 return Err(std::io::Error::from(std::io::ErrorKind::WriteZero));
             }
@@ -189,15 +306,16 @@ async fn exchange_http1(
         // The response arrived first: still try to get every byte out.
         None if result.is_ok() => {
             let _ = tokio::time::timeout(Duration::from_secs(1), write).await;
-            result
+            result.map(|()| false)
         }
-        Some(Err(e)) => result.map_err(|f| {
+        Some(Ok(())) => result.map(|()| true),
+        Some(Err(e)) => result.map(|()| false).map_err(|f| {
             Fail::new(
                 f.kind,
                 format!("{} (writing the request failed: {e})", f.message),
             )
         }),
-        _ => result,
+        None => result.map(|()| false),
     }
 }
 
@@ -234,17 +352,32 @@ async fn connect(
     target: &Target,
     options: &SendOptions,
     proxy: Option<&Proxy>,
+    keep: bool,
     start: Instant,
     ex: &mut Exchange,
-) -> Result<Box<dyn Stream>, Fail> {
+) -> Result<(Box<dyn Stream>, Option<std::net::TcpStream>), Fail> {
     let (host, port) = match proxy {
         Some(p) => (p.host.as_str(), p.port),
         None => (target.bare_host(), target.port),
     };
-    let addrs: Vec<_> = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|e| Fail::new(ErrorKind::Dns, format!("cannot resolve {host}: {e}")))?
-        .collect();
+    let pinned = match proxy {
+        Some(_) => &options.proxy_connect_to,
+        None => &options.connect_to,
+    };
+    if let Some(addr) = pinned.iter().find(|a| a.port() != port) {
+        return Err(Fail::new(
+            ErrorKind::Invalid,
+            format!("the address to connect to, {addr}, does not have port {port}"),
+        ));
+    }
+    let addrs: Vec<_> = if pinned.is_empty() {
+        tokio::net::lookup_host((host, port))
+            .await
+            .map_err(|e| Fail::new(ErrorKind::Dns, format!("cannot resolve {host}: {e}")))?
+            .collect()
+    } else {
+        pinned.clone()
+    };
     let mut last = Fail::new(ErrorKind::Dns, format!("no addresses for {host}"));
     let mut tcp = None;
     for addr in addrs {
@@ -263,9 +396,15 @@ async fn connect(
         open_tunnel(&mut tcp, target).await?;
     }
     ex.timings.connect_ms = Some(ms(start));
+    let probe = if keep {
+        let handle = tcp.as_fd().try_clone_to_owned();
+        handle.ok().map(std::net::TcpStream::from)
+    } else {
+        None
+    };
 
     if target.scheme == Scheme::Http {
-        return Ok(Box::new(tcp));
+        return Ok((Box::new(tcp), probe));
     }
     let began = Instant::now();
     let alpn: &[u8] = if options.http2 { b"h2" } else { b"http/1.1" };
@@ -283,7 +422,7 @@ async fn connect(
     if options.http2 && conn.alpn_protocol() != Some(b"h2") {
         return Err(Fail::new(ErrorKind::Tls, "server did not negotiate h2"));
     }
-    Ok(Box::new(stream))
+    Ok((Box::new(stream), probe))
 }
 
 /// Asks the proxy for a tunnel to the target. Bytes after the reply belong to the tunnel (an h2

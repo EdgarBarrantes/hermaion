@@ -27,8 +27,11 @@ pub enum DecodeError {
 const MAX_CODINGS: usize = 5;
 
 /// Input handed to the brotli and zstd decoders at a time. They drop the output of the step in
-/// which they find an error, so small steps are what keeps the data before the damage.
+/// which they find an error, so small steps are what keeps the data before the damage. Small
+/// steps are slow with brotli, so it takes them only on a second try, near where a first, fast
+/// one found damage.
 const BROTLI_STEP: usize = 8;
+const BROTLI_BUFFER: usize = 4096;
 const ZSTD_STEP: usize = 64;
 
 /// Undoes a `Content-Encoding` value (`gzip`, `deflate`, `br`, `zstd`, `identity`, or a comma
@@ -61,6 +64,8 @@ pub fn decode_content(encoding: &str, body: &[u8], max: usize) -> Result<Decoded
         if token.is_empty() || token == "identity" || input.is_empty() {
             continue;
         }
+        // Brotli's first, fast pass reads the input through this, which records how far it got.
+        let mut whole = Stepped::new(input, usize::MAX);
         let (name, reader): (&'static str, Box<dyn Read + '_>) = match token.as_str() {
             "gzip" | "x-gzip" => ("gzip", Box::new(flate2::read::MultiGzDecoder::new(input))),
             // "deflate" should be zlib-wrapped, but some servers send a raw stream.
@@ -73,7 +78,7 @@ pub fn decode_content(encoding: &str, body: &[u8], max: usize) -> Result<Decoded
             ),
             "br" => (
                 "br",
-                Box::new(brotli::Decompressor::new(input, BROTLI_STEP)),
+                Box::new(brotli::Decompressor::new(&mut whole, BROTLI_BUFFER)),
             ),
             "zstd" => (
                 "zstd",
@@ -90,11 +95,18 @@ pub fn decode_content(encoding: &str, body: &[u8], max: usize) -> Result<Decoded
             other => return Err(DecodeError::Unsupported(other.to_string())),
         };
         let mut data = Vec::new();
+        let limit = (max as u64).saturating_add(1);
         // On an error, `read_to_end` leaves what was read before it in `data`.
-        match reader
-            .take((max as u64).saturating_add(1))
-            .read_to_end(&mut data)
-        {
+        let mut result = reader.take(limit).read_to_end(&mut data);
+        if result.is_err() && name == "br" {
+            // Again, in small steps from a little before the input it was working on.
+            let fine_from = whole.at.saturating_sub(2 * BROTLI_BUFFER);
+            data.clear();
+            result = brotli::Decompressor::new(Stepped::new(input, fine_from), BROTLI_BUFFER)
+                .take(limit)
+                .read_to_end(&mut data);
+        }
+        match result {
             Ok(_) => {}
             Err(_) if !data.is_empty() => out.truncated = true,
             Err(source) => {
@@ -115,6 +127,36 @@ pub fn decode_content(encoding: &str, body: &[u8], max: usize) -> Result<Decoded
         body[..body.len().min(max)].to_vec()
     });
     Ok(out)
+}
+
+/// Gives the input out whole up to `fine_from` and in steps of [`BROTLI_STEP`] from there.
+struct Stepped<'a> {
+    data: &'a [u8],
+    at: usize,
+    fine_from: usize,
+}
+
+impl<'a> Stepped<'a> {
+    fn new(data: &'a [u8], fine_from: usize) -> Self {
+        Stepped {
+            data,
+            at: 0,
+            fine_from,
+        }
+    }
+}
+
+impl Read for Stepped<'_> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let step = match self.fine_from.saturating_sub(self.at) {
+            0 => BROTLI_STEP,
+            whole => whole,
+        };
+        let n = out.len().min(step).min(self.data.len() - self.at);
+        out[..n].copy_from_slice(&self.data[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
+    }
 }
 
 fn is_zlib(data: &[u8]) -> bool {

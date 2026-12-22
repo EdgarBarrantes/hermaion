@@ -1,6 +1,7 @@
 use crate::tls::TrustStore;
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
+use std::net::{Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,10 +27,18 @@ impl Scheme {
     }
 }
 
+/// The characters of a DNS name (an IPv4 address is one too).
+fn is_name(host: &str) -> bool {
+    !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+}
+
 /// Where to connect. Independent of whatever the request bytes say in `Host`.
 ///
-/// `host` is a name or an IP address (IPv6 with or without brackets). A send to a host that is
-/// empty or contains `/ @ ? #`, whitespace or control characters fails with
+/// `host` is a DNS name (ASCII letters, digits, `-`, `.`, `_`) or an IP address (IPv6 with or
+/// without brackets, with an optional `%zone`). A send to anything else fails with
 /// [`ErrorKind::Invalid`]: it could be read as another host than the one that was checked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Target {
@@ -53,9 +62,19 @@ impl Target {
     }
 
     pub(crate) fn check_host(&self) -> Result<(), Fail> {
-        let ambiguous =
-            |c: char| matches!(c, '/' | '@' | '?' | '#') || c.is_whitespace() || c.is_control();
-        if self.bare_host().is_empty() || self.host.contains(ambiguous) {
+        let ipv6 = |h: &str| {
+            let (address, zone) = match h.split_once('%') {
+                Some((address, zone)) => (address, Some(zone)),
+                None => (h, None),
+            };
+            address.parse::<Ipv6Addr>().is_ok() && zone.is_none_or(is_name)
+        };
+        let host = self.host.as_str();
+        let valid = match host.strip_prefix('[') {
+            Some(rest) => rest.strip_suffix(']').is_some_and(ipv6),
+            None => is_name(host) || ipv6(host),
+        };
+        if !valid {
             return Err(Fail::new(
                 ErrorKind::Invalid,
                 format!("{:?} is not a valid target host", self.host),
@@ -96,6 +115,29 @@ pub struct SendOptions {
     pub upstream_proxy: Option<String>,
     /// Roots used to judge certificates. Clones share the loaded system store.
     pub trust: TrustStore,
+    /// [`run_attack`](crate::run_attack) only ([`send`](crate::send) always opens a new
+    /// connection): keep connections open between requests where that cannot mix up results.
+    /// Default false.
+    ///
+    /// A connection is used again only if the request and the response before it were each
+    /// framed in one way only and complete, neither asked for a close, nothing is waiting to be
+    /// read and it has been idle for less than [`reuse_max_idle`](Self::reuse_max_idle).
+    /// Requests that are ambiguous (both lengths, bad or repeated lengths, bare line feeds, a
+    /// body that looks like a request, `HEAD`, and so on) each get a connection of their own.
+    /// Nothing is added to a request to keep a connection alive. A reused connection that turns
+    /// out to be dead before any response byte is replaced and the request sent once more, so
+    /// a server may see such a request twice.
+    pub reuse_connections: bool,
+    /// How long an idle connection is still used again. Default 2 s.
+    pub reuse_max_idle: Duration,
+    /// Where to open the TCP connection instead of resolving the target's name: addresses the
+    /// caller has already resolved and checked, tried in order. Each must have the target's
+    /// port. The name is still used for SNI and certificate checks. Empty (default) resolves.
+    /// Ignored with an upstream proxy: `CONNECT` carries the name and the proxy resolves it,
+    /// so the caller cannot pin what the proxy connects to.
+    pub connect_to: Vec<SocketAddr>,
+    /// The same for the upstream proxy's own name; each must have the proxy's port.
+    pub proxy_connect_to: Vec<SocketAddr>,
 }
 
 impl Default for SendOptions {
@@ -109,6 +151,10 @@ impl Default for SendOptions {
             max_body: 10 * 1024 * 1024,
             upstream_proxy: None,
             trust: TrustStore::default(),
+            reuse_connections: false,
+            reuse_max_idle: Duration::from_secs(2),
+            connect_to: Vec::new(),
+            proxy_connect_to: Vec::new(),
         }
     }
 }
@@ -122,6 +168,9 @@ pub struct Timings {
     /// From the start of the send to the first response byte.
     pub first_byte_ms: Option<u64>,
     pub total_ms: u64,
+    /// Wall-clock time the send started, in milliseconds since the Unix epoch.
+    #[serde(default)]
+    pub started_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +206,12 @@ pub struct Exchange {
     pub tls: Option<TlsInfo>,
     /// The peer of the TCP connection (the upstream proxy when one is used).
     pub remote_addr: Option<String>,
+    /// The response came over a connection that had carried an earlier request of the attack.
+    /// `timings.connect_ms` and `tls_ms` are then `None`; `tls` describes the handshake that
+    /// opened the connection.
+    pub reused: bool,
+    /// A kept connection was dead, and the request was sent again on a new one.
+    pub retried: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

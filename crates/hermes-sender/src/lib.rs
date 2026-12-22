@@ -8,6 +8,7 @@ mod http1;
 mod http2;
 pub mod intruder;
 mod message;
+mod pool;
 mod runner;
 mod send;
 mod tls;

@@ -100,10 +100,28 @@ pub fn parse_head(head: &[u8]) -> Head<'_> {
     }
 }
 
+/// Judged as loosely as any parser might: every control byte but the tab may end a line, and
+/// in what stands before a colon only the letters count.
+fn may_have_transfer_encoding(head: &[u8]) -> bool {
+    let first_line = head.iter().position(|&b| b == b'\n').map_or(0, |i| i + 1);
+    head[first_line..]
+        .split(|&b| matches!(b, b'\r' | b'\n' | 0x0b | 0x0c))
+        .any(|line| {
+            let name = line.split(|&b| b == b':').next().unwrap_or_default();
+            let letters: Vec<u8> = name
+                .iter()
+                .filter(|b| b.is_ascii_alphabetic())
+                .map(u8::to_ascii_lowercase)
+                .collect();
+            letters.windows(16).any(|w| w == b"transferencoding")
+        })
+}
+
 /// Makes `Content-Length` match the body, changing nothing else.
 ///
-/// * A request with any `Transfer-Encoding` header is returned unchanged, `Content-Length`
-///   included: request smuggling needs the two to disagree.
+/// * A request with anything that some parser might take for a `Transfer-Encoding` header
+///   (odd spacing, control bytes, a missing colon, a bare CR before it) is returned unchanged,
+///   `Content-Length` included: request smuggling needs the two to disagree.
 /// * The first `Content-Length` line has its value replaced; later duplicates stay as given.
 /// * With none, one is added as the last header if the body is not empty, or the method is
 ///   POST, PUT or PATCH.
@@ -114,7 +132,7 @@ pub fn update_content_length(raw: &[u8]) -> Vec<u8> {
     };
     let body_len = raw.len() - end;
     let head = parse_head(&raw[..end]);
-    if head.headers.iter().any(|h| h.is("transfer-encoding")) {
+    if may_have_transfer_encoding(&raw[..end]) {
         return raw.to_vec();
     }
     let length = body_len.to_string();

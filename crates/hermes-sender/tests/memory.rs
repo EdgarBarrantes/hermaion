@@ -48,10 +48,21 @@ async fn finding_3_attack_window_has_a_byte_budget() {
     let mut plain = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", 5 * MIB).into_bytes();
     plain.resize(plain.len() + 5 * MIB, b'b');
     let plain = Arc::new(plain);
+    let mut chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+    for _ in 0..160 {
+        chunked.extend_from_slice(b"10000\r\n");
+        chunked.resize(chunked.len() + 65_536, b'c');
+        chunked.extend_from_slice(b"\r\n");
+    }
+    chunked.extend_from_slice(b"0\r\n\r\n");
+    let chunked = Arc::new(chunked);
 
-    for (what, reply, ok) in [
-        ("interim flood", flood, false),
-        ("5 MiB bodies", plain, true),
+    for (what, reply, ok, reuse_connections, max_body) in [
+        ("interim flood", flood.clone(), false, false, 5 * MIB),
+        ("5 MiB bodies", plain.clone(), true, false, 5 * MIB),
+        ("10 MiB chunked bodies", chunked, true, false, 10 * MIB),
+        ("interim flood, reuse", flood, false, true, 5 * MIB),
+        ("5 MiB bodies, reuse", plain, true, true, 5 * MIB),
     ] {
         let (l, port) = listen().await;
         let server = tokio::spawn(async move {
@@ -59,10 +70,18 @@ async fn finding_3_attack_window_has_a_byte_budget() {
                 let mut s = accept(&l).await;
                 let reply = reply.clone();
                 tokio::spawn(async move {
-                    if read_head(&mut s).await.starts_with(b"GET /0 ") {
-                        tokio::time::sleep(Duration::from_secs(3)).await;
+                    loop {
+                        let head = read_head(&mut s).await;
+                        if head.is_empty() {
+                            return;
+                        }
+                        if head.starts_with(b"GET /0 ") {
+                            tokio::time::sleep(Duration::from_secs(3)).await;
+                        }
+                        if s.write_all(&reply).await.is_err() {
+                            return;
+                        }
                     }
-                    let _ = s.write_all(&reply).await;
                 });
             }
         });
@@ -76,8 +95,9 @@ async fn finding_3_attack_window_has_a_byte_budget() {
             50,
             0,
             SendOptions {
-                max_body: 5 * MIB,
+                max_body,
                 total_timeout: Duration::from_secs(30),
+                reuse_connections,
                 ..options()
             },
             AttackControl::new(),
@@ -88,7 +108,9 @@ async fn finding_3_attack_window_has_a_byte_budget() {
         let peak = (PEAK.load(SeqCst) - before) / MIB;
         println!("{what}: held {held} MiB, peak {peak} MiB");
         assert!(held <= 140, "{what}: held {held} MiB");
-        assert!(peak <= 250, "{what}: peak {peak} MiB");
+        // The documented peak: the window and half as much again, and the server's own
+        // buffers here.
+        assert!(peak <= 200, "{what}: peak {peak} MiB");
 
         // The budget only delays: every result still arrives, in order.
         let mut n = 0;
