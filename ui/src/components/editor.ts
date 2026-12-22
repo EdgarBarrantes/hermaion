@@ -5,7 +5,24 @@ import { tags as t } from '@lezer/highlight';
 
 type S = { line: number; body: boolean; inTag: boolean };
 
+/**
+ * Longer lines are left plain. Several patterns below scan to the end of the line from each
+ * position, which is quadratic and freezes the page on hostile input.
+ */
+const LONG_LINE = 2000;
+
 function token(stream: StringStream, s: S): string | null {
+  if (stream.string.length > LONG_LINE) {
+    if (!s.body && stream.sol()) s.line++;
+    stream.skipToEnd();
+    return null;
+  }
+  // The CR of a CRLF is part of the line text, so a blank line can be a single CR.
+  if (stream.sol() && stream.string === '\r') {
+    s.body = true;
+    stream.next();
+    return null;
+  }
   if (!s.body) {
     if (stream.sol() && s.line++ === 0) {
       stream.match(/^\S*/);
@@ -33,7 +50,7 @@ function token(stream: StringStream, s: S): string | null {
     stream.next();
     return null;
   }
-  if (stream.match(/^<!--.*?(-->|$)/)) return 'comment';
+  if (stream.match(/^<!--[^]*?(-->|$)/)) return 'comment';
   if (stream.match(/^<\/?[A-Za-z!?][\w:-]*/)) {
     s.inTag = true;
     return 'tagName';
@@ -89,6 +106,8 @@ export const theme = [
     '.cm-searchMatch-selected': { backgroundColor: 'var(--hl-orange)', outline: '1px solid var(--out)' },
     '.cm-marker': { backgroundColor: 'var(--hl-orange)', color: 'var(--text)', borderTop: '1px solid var(--out)', borderBottom: '1px solid var(--out)' },
     '.cm-specialChar': { color: 'var(--held)' },
+    '.cm-wire': { font: '9px var(--ui)', fontWeight: '700', padding: '0 2px', margin: '0 1px', borderRadius: '3px', verticalAlign: '1px', border: '1px solid currentColor', color: 'var(--held)' },
+    '.cm-wire-quiet': { color: 'var(--dim)', opacity: '0.6' },
   }),
 ];
 

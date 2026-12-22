@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api } from '../lib/api';
   import { duration, size, statusClass, time } from '../lib/format';
-  import { flowUrl, messageBytes } from '../lib/http';
+  import { editableBytes, flowUrl } from '../lib/http';
   import { toCurl } from '../lib/curl';
   import type { SortKey } from '../lib/flowstore';
   import type { Flow, Highlight } from '../lib/types';
@@ -83,7 +83,7 @@
     const d = await attempt(api.flow(f.id));
     if (!d) return;
     if (d.request.truncated) toast('The stored body is truncated, so this command is incomplete.', true);
-    copy(toCurl(messageBytes(d.request).raw, d), 'as curl');
+    copy(toCurl(editableBytes(d.request), d), 'as curl');
   }
   async function addToScope(f: Flow) {
     const scope = await attempt(api.scope());

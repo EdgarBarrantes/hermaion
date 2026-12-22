@@ -1,8 +1,9 @@
 <script lang="ts">
   import { api } from '../lib/api';
   import { duration, size, time } from '../lib/format';
+  import { FrameList } from '../state/frames';
   import type { FlowDetail, WsMessage } from '../lib/types';
-  import { listen } from '../state/app.svelte';
+  import { attempt, listen } from '../state/app.svelte';
   import MessageView from './MessageView.svelte';
   import Split from './Split.svelte';
   import WsFrames from './WsFrames.svelte';
@@ -13,10 +14,39 @@
   let detail = $state.raw<FlowDetail | null>(null);
   let error = $state('');
   let frames = $state.raw<WsMessage[]>([]);
+  let moreFrames = $state(false);
+  let loadingFrames = $state(false);
+  /** Bumped after a reconnect: whatever happened meanwhile sent no events here. */
+  let resyncs = $state(0);
+  let list: { id: number; items: FrameList } | null = null;
+
+  function framesOf(flow: number) {
+    if (list?.id === flow) return list.items;
+    const items: FrameList = new FrameList(
+      async (after, limit) => (await api.wsMessages(flow, after || undefined, limit)).messages,
+      () => {
+        if (list?.items !== items) return;
+        frames = [...items.frames];
+        moreFrames = items.more;
+      },
+    );
+    list = { id: flow, items };
+    frames = [];
+    moreFrames = false;
+    return items;
+  }
+
+  async function loadMoreFrames() {
+    if (!list) return;
+    loadingFrames = true;
+    await attempt(list.items.loadMore());
+    loadingFrames = false;
+  }
 
   $effect(() => {
     const target = flowId;
     rev;
+    resyncs;
     if (target === null) {
       detail = null;
       error = '';
@@ -27,13 +57,9 @@
     const timer = setTimeout(async () => {
       try {
         const d = await api.flow(target, ctl.signal);
-        if (detail?.id !== d.id) frames = [];
         detail = d;
         error = '';
-        if (d.is_websocket) {
-          const res = await api.wsMessages(target);
-          if (!ctl.signal.aborted) frames = res.messages;
-        }
+        if (d.is_websocket) await framesOf(target).sync();
       } catch (e) {
         if (ctl.signal.aborted) return;
         detail = null;
@@ -49,10 +75,12 @@
   $effect(() =>
     listen({
       events: (batch) => {
-        if (!detail?.is_websocket) return;
-        const fresh = batch.flatMap((e) => (e.type === 'ws.message' && e.message.flow_id === detail!.id ? [e.message] : []));
-        if (fresh.length) frames = [...frames, ...fresh];
+        if (!list) return;
+        const id = list.id;
+        const fresh = batch.flatMap((e) => (e.type === 'ws.message' && e.message.flow_id === id ? [e.message] : []));
+        if (fresh.length) list.items.live(fresh);
       },
+      resync: () => resyncs++,
     }),
   );
 
@@ -72,10 +100,19 @@
     {#snippet a()}<MessageView side="request" message={detail?.request ?? null} original={detail?.original_request ?? null} empty="Loading" />{/snippet}
     {#snippet b()}
       {#if detail?.is_websocket}
-        <WsFrames {frames} />
+        <div class="col">
+          {#if moreFrames}
+            <div class="note">Showing the first {frames.length.toLocaleString()} frames. <button class="btn" disabled={loadingFrames} onclick={loadMoreFrames}>Load more</button></div>
+          {/if}
+          <div class="fill"><WsFrames {frames} /></div>
+        </div>
       {:else}
         <MessageView side="response" message={detail?.response ?? null} original={detail?.original_response ?? null} extra={meta} empty={detail ? (detail.error ?? 'Waiting for the response.') : 'Loading'} />
       {/if}
     {/snippet}
   </Split>
 {/if}
+
+<style>
+  .note { background: var(--raise); padding: 3px 8px; font-size: 12px; display: flex; gap: 8px; align-items: center; }
+</style>

@@ -32,6 +32,8 @@ export type Message = {
   body_len: number;
   truncated: boolean;
   content_encoding: string | null;
+  /** Whether the body in raw_b64 really was decompressed. */
+  decoded: boolean;
 };
 
 export type FlowDetail = Flow & {

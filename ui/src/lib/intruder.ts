@@ -1,4 +1,4 @@
-import { concatBytes, encodeText, utf8 } from './bytes';
+import { utf8 } from './bytes';
 import { fromEditable, type EditableMessage } from './http';
 import type { AttackMode } from './types';
 
@@ -45,13 +45,11 @@ export function requestCount(mode: AttackMode, positions: number, sets: string[]
   }
 }
 
-/** The template as wire bytes, with each marker written as C2 A7 whatever the text encoding. */
-export function templateBytes(e: EditableMessage): Uint8Array<ArrayBuffer> {
-  return fromEditable(e, (s) => {
-    const pieces = s.split(MARK);
-    return concatBytes(...pieces.flatMap((p, i) => (i ? [utf8(MARK), encodeText(p, e.encoding)] : [encodeText(p, e.encoding)])));
-  });
-}
+/**
+ * The template as wire bytes. A § is written as C2 A7, the marker the engine looks for; an
+ * original A7 byte is a raw byte in the text, so it is neither a marker nor changed.
+ */
+export const templateBytes = (e: EditableMessage): Uint8Array<ArrayBuffer> => fromEditable(e);
 
 export function numberRange(from: number, to: number, step: number, pad = 0, limit = 1_000_000): string[] {
   const out: string[] = [];

@@ -16,7 +16,8 @@ export function toCurl(raw: Uint8Array, target: { scheme: string; host: string; 
   const { head, body } = splitMessage(raw);
   const { startLine, headers } = parseHead(decodeText(head).text);
   const { method, path, version } = parseRequestLine(startLine);
-  const parts = ['curl', '-i', '-k', '--path-as-is'];
+  // -g: curl would otherwise expand {a,b} and [1-9] in the URL into many requests.
+  const parts = ['curl', '-g', '-i', '-k', '--path-as-is'];
   if (version === 'HTTP/2') parts.push('--http2');
   if (method === 'HEAD') parts.push('--head');
   else if (!(method === 'GET' && body.length === 0) && !(method === 'POST' && body.length > 0)) {
@@ -32,6 +33,8 @@ export function toCurl(raw: Uint8Array, target: { scheme: string; host: string; 
   }
   let prefix = '';
   if (body.length > 0) {
+    // curl invents a form Content-Type for a body that has none.
+    if (!headers.some(([n]) => n.toLowerCase() === 'content-type')) parts.push('-H', shellQuote('Content-Type:'));
     const { text, encoding } = decodeText(body);
     if (encoding === 'utf-8' && !text.includes('\0')) parts.push('--data-raw', shellQuote(text));
     else {

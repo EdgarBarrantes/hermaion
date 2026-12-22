@@ -98,7 +98,7 @@ export function mockBackend(): Plugin {
     let sent = raw;
     if (fixLength) sent = Buffer.concat([Buffer.from(text.slice(0, headEnd + 4).replace(/^(content-length:\s*)\d+/im, `$1${body.length}`), 'latin1'), body]);
     const sentHead = sent.indexOf('\r\n\r\n');
-    const request = { raw_b64: sent.toString('base64'), head_len: sentHead < 0 ? sent.length : sentHead + 4, body_len: body.length, truncated: false, content_encoding: null };
+    const request = { raw_b64: sent.toString('base64'), head_len: sentHead < 0 ? sent.length : sentHead + 4, body_len: body.length, truncated: false, content_encoding: null, decoded: false };
     const response = message(`HTTP/${flow.http_version} ${status} ${status === 200 ? 'OK' : status === 302 ? 'Found' : status === 404 ? 'Not Found' : 'Internal Server Error'}\nContent-Type: application/json\nContent-Length: ${respBody.length}`, respBody);
     const s: Stored = { flow, mime: 'json', detail: { ...flow, request, response, original_request: null, original_response: null, tls: target.scheme === 'https' ? { version: 'TLSv1.3', cipher: 'TLS13_AES_256_GCM_SHA384', verified: false } : null, remote_addr: `127.0.0.1:${target.port}` } };
     add(s);

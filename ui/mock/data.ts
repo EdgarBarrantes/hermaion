@@ -14,6 +14,7 @@ export const message = (head: string, body: Buffer = Buffer.alloc(0), encoding: 
     body_len: body.length,
     truncated: false,
     content_encoding: encoding,
+    decoded: encoding !== null,
   };
 };
 

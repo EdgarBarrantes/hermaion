@@ -1,5 +1,5 @@
 // Decoder steps. All work on bytes so binary survives a chain.
-import { b64ToBytes, bytesToB64, concatBytes, utf8 } from './bytes';
+import { b64ToBytes, bytesToB64, bytesToLatin1, concatBytes, decodeText, latin1ToBytes, utf8 } from './bytes';
 import { md5 } from './md5';
 
 const text = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -19,7 +19,11 @@ export function hexDecode(s: string): Uint8Array<ArrayBuffer> {
 }
 
 export function base64Decode(s: string): Uint8Array<ArrayBuffer> {
-  let clean = s.replace(/\s/g, '').replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
+  let clean = s.replace(/\s/g, '').replace(/-/g, '+').replace(/_/g, '/');
+  // A loop, because /=+$/ rescans a long run of '=' from every position.
+  let end = clean.length;
+  while (clean[end - 1] === '=') end--;
+  clean = clean.slice(0, end);
   if (/[^A-Za-z0-9+/]/.test(clean) || clean.length % 4 === 1) throw new Error('Not Base64.');
   clean += '='.repeat((4 - (clean.length % 4)) % 4);
   return b64ToBytes(clean);
@@ -58,25 +62,49 @@ const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"'
 export const htmlEncode = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
-export const htmlDecode = (s: string) =>
+/** `write` turns a decoded character into the form of the surrounding string. */
+export const htmlDecode = (s: string, write = (c: string) => c) =>
   s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (all, e: string) => {
-    if (e[0] !== '#') return ENTITIES[e.toLowerCase()] ?? all;
+    if (e[0] !== '#') {
+      const name = e.toLowerCase();
+      return Object.hasOwn(ENTITIES, name) ? write(ENTITIES[name]) : all;
+    }
     const n = e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
-    return n <= 0x10ffff ? String.fromCodePoint(n) : all;
+    return n <= 0x10ffff ? write(String.fromCodePoint(n)) : all;
   });
 
 export const unicodeEscape = (s: string) =>
   s.replace(/[^\x20-\x7e]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
 
-export const unicodeUnescape = (s: string) =>
-  s.replace(/\\u\{([0-9a-f]{1,6})\}|\\u([0-9a-f]{4})|\\x([0-9a-f]{2})/gi, (all, a, b, c) => {
+// A surrogate pair is matched whole, so it can be encoded as the one character it is.
+export const unicodeUnescape = (s: string, write = (c: string) => c) =>
+  s.replace(/\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})|\\u\{([0-9a-f]{1,6})\}|\\u([0-9a-f]{4})|\\x([0-9a-f]{2})/gi, (all, high, low, a, b, c) => {
+    if (high) return write(String.fromCharCode(parseInt(high, 16), parseInt(low, 16)));
     const n = parseInt(a ?? b ?? c, 16);
-    return n <= 0x10ffff ? String.fromCodePoint(n) : all;
+    return n <= 0x10ffff ? write(String.fromCodePoint(n)) : all;
   });
 
+// Byte for byte: only the matched sequences change, so bytes that are not UTF-8 survive.
+const onBytes = (b: Uint8Array, change: (s: string) => string) => latin1ToBytes(change(bytesToLatin1(b)));
+const asUtf8 = (c: string) => bytesToLatin1(utf8(c));
+
+/** A small compressed input can expand without limit. */
+const PIPE_MAX = 32 * 1024 * 1024;
+
 async function pipe(b: Uint8Array, stream: CompressionStream | DecompressionStream) {
-  const out = new Blob([concatBytes(b)]).stream().pipeThrough(stream);
-  return new Uint8Array(await new Response(out).arrayBuffer());
+  const reader = new Blob([concatBytes(b)]).stream().pipeThrough(stream).getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return concatBytes(...parts);
+    size += value.length;
+    if (size > PIPE_MAX) {
+      await reader.cancel();
+      throw new Error('The result is over 32 MiB, too large for this page.');
+    }
+    parts.push(value);
+  }
 }
 
 export function jwtDecode(token: string): string {
@@ -107,10 +135,10 @@ export const STEPS: Step[] = [
   { id: 'b64url-enc', label: 'Base64url encode', run: (b) => utf8(base64UrlEncode(b)) },
   { id: 'hex-dec', label: 'Hex decode', run: (b) => hexDecode(text(b)) },
   { id: 'hex-enc', label: 'Hex encode', run: (b) => utf8(hexEncode(b)) },
-  { id: 'html-dec', label: 'HTML entities decode', run: (b) => utf8(htmlDecode(text(b))) },
-  { id: 'html-enc', label: 'HTML entities encode', run: (b) => utf8(htmlEncode(text(b))) },
-  { id: 'uni-dec', label: 'Unicode unescape', run: (b) => utf8(unicodeUnescape(text(b))) },
-  { id: 'uni-enc', label: 'Unicode escape', run: (b) => utf8(unicodeEscape(text(b))) },
+  { id: 'html-dec', label: 'HTML entities decode', run: (b) => onBytes(b, (s) => htmlDecode(s, asUtf8)) },
+  { id: 'html-enc', label: 'HTML entities encode', run: (b) => onBytes(b, htmlEncode) },
+  { id: 'uni-dec', label: 'Unicode unescape', run: (b) => onBytes(b, (s) => unicodeUnescape(s, asUtf8)) },
+  { id: 'uni-enc', label: 'Unicode escape', run: (b) => utf8(unicodeEscape(decodeText(b).text)) },
   { id: 'gz-dec', label: 'Gzip decompress', run: (b) => pipe(b, new DecompressionStream('gzip')) },
   { id: 'gz-enc', label: 'Gzip compress', run: (b) => pipe(b, new CompressionStream('gzip')) },
   { id: 'jwt', label: 'JWT decode', run: (b) => utf8(jwtDecode(text(b))) },

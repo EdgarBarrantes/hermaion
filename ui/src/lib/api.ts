@@ -7,13 +7,15 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, keepalive = false): Promise<T> {
   const headers: Record<string, string> = {};
   if (method !== 'GET') headers['X-Hermes'] = '1';
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   let res: Response;
   try {
-    res = await fetch('/api' + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal });
+    const json = body === undefined ? undefined : JSON.stringify(body);
+    // The browser refuses a keepalive request over 64 KiB, so a larger one is sent as usual.
+    res = await fetch('/api' + path, { method, headers, body: json, signal, keepalive: keepalive && new Blob([json ?? '']).size <= 60_000 });
   } catch (e) {
     if (signal?.aborted) throw e;
     throw new ApiError('Cannot reach Hermes. Check that it is still running.', 0);
@@ -74,7 +76,7 @@ export const api = {
   send: (p: { target: Target; raw_b64: string; update_content_length: boolean; http2: boolean; timeout_ms?: number }, signal?: AbortSignal) =>
     call<FlowDetail>('POST', '/send', { timeout_ms: 30000, source: 'repeater', ...p }, signal),
   tabs: () => call<RepeaterTab[]>('GET', '/repeater/tabs'),
-  setTabs: (t: RepeaterTab[]) => call<RepeaterTab[]>('PUT', '/repeater/tabs', t),
+  setTabs: (t: RepeaterTab[], keepalive = false) => call<RepeaterTab[]>('PUT', '/repeater/tabs', t, undefined, keepalive),
   attacks: () => call<Attack[]>('GET', '/intruder/attacks'),
   startAttack: (s: AttackSpec) => call<Attack>('POST', '/intruder/attacks', s),
   results: (id: number, after_n = 0, limit = 1000) =>

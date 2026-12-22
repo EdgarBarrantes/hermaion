@@ -51,7 +51,10 @@ export function save() {
   }, 400);
 }
 addEventListener('pagehide', () => {
-  if (timer !== undefined && rep.loaded) api.setTabs($state.snapshot(rep.tabs));
+  if (timer === undefined || !rep.loaded) return;
+  clearTimeout(timer);
+  timer = undefined;
+  attempt(api.setTabs($state.snapshot(rep.tabs), true));
 });
 
 const nextId = () => Math.max(0, ...rep.tabs.map((t) => t.id)) + 1;

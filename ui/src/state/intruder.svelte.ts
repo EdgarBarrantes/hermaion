@@ -12,7 +12,7 @@ const emptySet = (): PayloadSet => ({ text: '', transforms: [] });
 export const intr = $state({
   name: 'Attack 1',
   target: { scheme: 'https', host: 'target.lab', port: 443 } as Target,
-  template: { text: 'POST /login HTTP/1.1\nHost: target.lab\nContent-Type: application/x-www-form-urlencoded\nContent-Length: 0\n\nusername=§admin§&password=§secret§', encoding: 'utf-8', bodyCrlf: false } as EditableMessage,
+  template: { text: 'POST /login HTTP/1.1\r\nHost: target.lab\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 0\r\n\r\nusername=§admin§&password=§secret§' } as EditableMessage,
   rev: 0,
   mode: 'sniper' as AttackMode,
   sets: [emptySet()] as PayloadSet[],
@@ -143,7 +143,7 @@ export async function removeAttack(id: number) {
 export function setTargetHost(host: string) {
   const old = authority(intr.target);
   intr.target.host = host;
-  intr.template.text = intr.template.text.replace(`\nHost: ${old}\n`, `\nHost: ${authority(intr.target)}\n`);
+  intr.template.text = intr.template.text.replace(/(\nHost:[ \t]*)([^\r\n]*)/i, (line, name, value) => (value === old ? name + authority(intr.target) : line));
   intr.rev++;
 }
 

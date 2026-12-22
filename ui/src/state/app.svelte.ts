@@ -82,7 +82,7 @@ export function toggleTheme() {
   localStorage.setItem('hermes.theme', app.light ? 'light' : 'dark');
 }
 
-type Listener = { events?: (batch: ServerEvent[]) => void; resync?: () => void };
+type Listener = { events?: (batch: ServerEvent[]) => void; resync?: () => void; opened?: () => void };
 const listeners = new Set<Listener>();
 export function listen(l: Listener) {
   listeners.add(l);
@@ -118,7 +118,10 @@ export function start(): () => void {
   loadStatus();
   loadIntercept();
   return connectEvents({
-    state: (s) => (app.connection = s),
+    state: (s) => {
+      app.connection = s;
+      if (s === 'open') for (const l of listeners) l.opened?.();
+    },
     resync: () => {
       loadStatus();
       loadIntercept();

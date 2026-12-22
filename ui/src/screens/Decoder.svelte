@@ -1,36 +1,29 @@
 <script lang="ts">
-  import { decodeText, isBinary, utf8 } from '../lib/bytes';
-  import { hexEncode, STEPS } from '../lib/codec';
-  import { diffLines, diffWords, type DiffOp } from '../lib/diff';
+  import { STEPS } from '../lib/codec';
+  import type { DiffOp } from '../lib/diff';
+  import type { StepOutput } from '../lib/jobs';
+  import { offload } from '../lib/offload';
   import Split from '../components/Split.svelte';
-  import { copy } from '../state/app.svelte';
+  import { attempt, copy } from '../state/app.svelte';
 
   let input = $state('');
   let chain = $state<{ key: number; id: string }[]>([]);
-  let outputs = $state.raw<{ text: string; bytes: number; error: string; binary: boolean }[]>([]);
+  let outputs = $state.raw<StepOutput[]>([]);
   let nextKey = 0;
+
+  // Hashing, gzip and comparing run in workers: large input would otherwise stall typing.
+  const decoder = offload();
+  const comparer = offload();
+  $effect(() => () => (decoder.stop(), comparer.stop()));
 
   let run = 0;
   $effect(() => {
-    const steps = chain.map((c) => STEPS.find((s) => s.id === c.id)!);
+    const steps = chain.map((c) => c.id);
     const source = input;
     const mine = ++run;
     const timer = setTimeout(async () => {
-      let data = utf8(source);
-      const out: typeof outputs = [];
-      for (const step of steps) {
-        try {
-          data = await step.run(data);
-          const binary = isBinary(data);
-          const shown = data.subarray(0, 200_000);
-          out.push({ text: binary ? hexEncode(shown).replace(/(..)/g, '$1 ') : decodeText(shown).text, bytes: data.length, error: '', binary });
-        } catch (e) {
-          // A broken step stops the chain; later steps would decode garbage.
-          out.push({ text: '', bytes: 0, binary: false, error: e instanceof Error && e.message ? e.message : `${step.label} could not read this input.` });
-          break;
-        }
-      }
-      if (mine === run) outputs = out;
+      const out = await attempt(decoder.run({ op: 'chain', source, steps }));
+      if (out && mine === run) outputs = out;
     }, 120);
     return () => clearTimeout(timer);
   });
@@ -39,9 +32,17 @@
   let right = $state('');
   let by = $state<'lines' | 'words'>('lines');
   let diff = $state.raw<DiffOp[]>([]);
+  let diffNote = $state('');
+  let compared = 0;
   $effect(() => {
     const [a, b, mode] = [left, right, by];
-    const timer = setTimeout(() => (diff = a || b ? (mode === 'lines' ? diffLines(a, b) : diffWords(a, b)) : []), 200);
+    const mine = ++compared;
+    const timer = setTimeout(async () => {
+      const r = a || b ? await attempt(comparer.run({ op: 'diff', a, b, by: mode })) : { ops: [], note: '' };
+      if (!r || mine !== compared) return;
+      diff = r.ops;
+      diffNote = r.note;
+    }, 200);
     return () => clearTimeout(timer);
   });
   const changes = $derived(diff.filter((d) => d.type !== 'same').length);
@@ -82,7 +83,7 @@
           <button class={[{ on: by === 'words' }]} onclick={() => (by = 'words')}>By word</button>
         </div>
         <span class="grow"></span>
-        <span class="dim">{left || right ? (changes ? `${changes} differences` : 'Identical') : ''}</span>
+        <span class="dim">{diffNote || !(left || right) ? '' : changes ? `${changes} differences` : 'Identical'}</span>
       </div>
       <div class="pair">
         <textarea aria-label="First text" placeholder="First text, for example a response you expected" bind:value={left} spellcheck="false"></textarea>
@@ -93,8 +94,9 @@
           {#if by === 'lines'}<div class={d.type}>{d.type === 'add' ? '+ ' : d.type === 'del' ? '- ' : '  '}{d.text}</div>
           {:else}<span class={d.type}>{d.text}</span>{/if}
         {/each}
+        {#if diffNote}<p class="hint">{diffNote}</p>{/if}
         {#if diff.length > 5000}<p class="hint">Showing the first 5,000 parts.</p>{/if}
-        {#if !diff.length}<p class="hint">Removed text is marked in rose and struck through, added text in green.</p>{/if}
+        {#if !diff.length && !diffNote}<p class="hint">Removed text is marked in rose and struck through, added text in green.</p>{/if}
       </div>
     </div>
   {/snippet}

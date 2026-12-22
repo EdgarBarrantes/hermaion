@@ -224,9 +224,9 @@ Details of the history, intercept and settings routes:
 - Flags in queries take `1`/`0` or `true`/`false`. `DELETE /flows` takes `?ids=1,2` or
   `{ "ids": [1,2] }`.
 - `GET`/`PUT /intercept` also return `scope_only`. A forwarded `raw_b64` equal to the shown
-  message means "as is". An edited one whose body was shown decoded is sent without
-  `Content-Encoding`; `Content-Length` is updated to the edited body; a head with only LF line
-  ends is converted to CRLF. Not held: mimes in `intercept_skip_mime` (requests are judged by
+  message means "as is". An edited one is sent exactly as given (rule 5): the backend does not
+  touch `Content-Length`, `Content-Encoding`, line endings or a missing blank line. The UI has
+  already made those changes where the user asked for them. Not held: mimes in `intercept_skip_mime` (requests are judged by
   the file extension), `text/event-stream` responses, bodies over 64 MB.
 - A dropped message is answered to the client with a 502, and the flow's `error` says so.
 - `PUT /scope`, `/rules`, `/settings` replace the whole value; absent settings fields return to

@@ -2,14 +2,15 @@
   import { api } from '../lib/api';
   import { b64ToBytes, bytesToB64 } from '../lib/bytes';
   import { duration, size, statusClass } from '../lib/format';
-  import { authority, defaultPort, fromEditable, toEditable, type EditableMessage } from '../lib/http';
+  import { authority, defaultPort, fromEditable, headerValue, parseHead, setHeader, setHttpVersion, splitMessage, toEditable, type EditableMessage } from '../lib/http';
+  import { restoreSend } from '../lib/resend';
   import type { FlowDetail, RepeaterTab, Scheme } from '../lib/types';
   import CodeEditor from '../components/CodeEditor.svelte';
   import MessageView from '../components/MessageView.svelte';
   import Split from '../components/Split.svelte';
   import { app, ask, attempt, openMenu } from '../state/app.svelte';
   import { sendToIntruder } from '../state/intruder.svelte';
-  import { closeTab, loadTabs, newTab, rep, save, send, setUi, tabUi } from '../state/repeater.svelte';
+  import { closeTab, loadTabs, newTab, rep, requestForEditing, save, send, setUi, tabUi } from '../state/repeater.svelte';
 
   loadTabs();
 
@@ -52,13 +53,8 @@
     const at = Math.max(0, Math.min(tab.history.length - 1, ui.at + by));
     if (at === ui.at) return;
     setUi(tab, { at });
-    attempt(api.flow(tab.history[at])).then((d) => {
-      if (!d || !tab) return;
-      // Going back restores what was sent, so it can be edited from there.
-      tab.raw_b64 = d.request.raw_b64;
-      tab.target = { scheme: d.scheme, host: d.host, port: d.port };
-      save();
-    });
+    // Going back restores what was sent, so it can be edited from there. Undo brings back the text it replaced.
+    restoreSend(tab.id, at, () => ({ tabs: rep.tabs, at: (t) => tabUi(t).at }), (id) => attempt(api.flow(id)), requestForEditing).then((done) => done && save());
   }
 
   function setScheme(scheme: Scheme) {
@@ -67,16 +63,21 @@
     tab.target.scheme = scheme;
     save();
   }
+  /** Header-only actions change the bytes in place, so the body never goes through text. */
+  function patch(change: (raw: Uint8Array) => Uint8Array) {
+    if (!tab) return;
+    tab.raw_b64 = bytesToB64(change(b64ToBytes(tab.raw_b64)));
+    save();
+  }
   function setHttp2(on: boolean) {
     if (!tab) return;
     setUi(tab, { http2: on });
-    edited(editorText.replace(/^(.*) HTTP\/(1\.1|2)$/m, `$1 HTTP/${on ? '2' : '1.1'}`));
+    patch((raw) => setHttpVersion(raw, on ? '2' : '1.1'));
   }
   function syncHost() {
-    if (!tab) return;
-    edited(editorText.replace(/^(Host:[ \t]*).*$/im, `$1${authority(tab.target)}`));
+    if (tab) patch((raw) => setHeader(raw, 'host', authority(tab.target)));
   }
-  const hostHeader = $derived(/^Host:[ \t]*(.*)$/im.exec(editorText.split('\n\n')[0])?.[1].trim() ?? null);
+  const hostHeader = $derived(tab ? headerValue(parseHead(splitMessage(b64ToBytes(tab.raw_b64)).head).headers, 'host') : null);
   const mismatch = $derived(!!tab && hostHeader !== null && hostHeader !== authority(tab.target) && hostHeader !== `${tab.target.host}:${tab.target.port}`);
 
   async function rename(t: RepeaterTab) {

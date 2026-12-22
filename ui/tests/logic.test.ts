@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { b64ToBytes, bytesToB64, decodeText, encodeText, isBinary, utf8 } from '../src/lib/bytes';
+import { b64ToBytes, bytesToB64, decodeText, isBinary, utf8 } from '../src/lib/bytes';
 import { base64Decode, hexDecode, hexEncode, htmlDecode, jwtDecode, STEPS, unicodeEscape, unicodeUnescape, urlDecode, urlEncode } from '../src/lib/codec';
 import { toCurl, shellQuote } from '../src/lib/curl';
 import { diffLines } from '../src/lib/diff';
 import { FlowStore, flowMatches } from '../src/lib/flowstore';
-import { fromEditable, headLength, parseHead, parseRequestLine, removeHeader, splitMessage, toEditable, updateContentLength, wasDecoded } from '../src/lib/http';
-import { numberRange, parsePositions, requestCount, templateBytes, transformPayload } from '../src/lib/intruder';
+import { fromEditable, headLength, parseHead, parseRequestLine, removeHeader, splitMessage, toEditable, updateContentLength } from '../src/lib/http';
+import { numberRange, parsePositions, requestCount, transformPayload } from '../src/lib/intruder';
 import { md5 } from '../src/lib/md5';
 import { prettyJson } from '../src/lib/pretty';
 import type { Flow } from '../src/lib/types';
@@ -21,10 +21,10 @@ describe('bytes and base64', () => {
     const big = new Uint8Array(200_000).map((_, i) => i * 7);
     expect(b64ToBytes(bytesToB64(big))).toEqual(big);
   });
-  it('keeps invalid UTF-8 intact through the editor encoding', () => {
+  it('shows invalid UTF-8 one character per byte in viewers', () => {
     const { text: t, encoding } = decodeText(allBytes);
     expect(encoding).toBe('latin1');
-    expect(encodeText(t, encoding)).toEqual(allBytes);
+    expect(t.length).toBe(256);
   });
   it('detects binary', () => {
     expect(isBinary(utf8('hello\r\nworld'))).toBe(false);
@@ -54,11 +54,6 @@ describe('http messages', () => {
     const chunked = 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n';
     expect(text(updateContentLength(utf8(chunked)))).toBe(chunked);
   });
-  it('knows whether the server really decompressed a body', () => {
-    const message = (body: number[]) => ({ raw_b64: bytesToB64(Uint8Array.from([...utf8('A: b\r\n\r\n'), ...body])), head_len: 8, body_len: body.length, truncated: false, content_encoding: 'gzip' });
-    expect(wasDecoded(message([104, 105]))).toBe(true);
-    expect(wasDecoded(message([0x1f, 0x8b, 8]))).toBe(false);
-  });
   it('removes a header without touching the body', () => {
     expect(text(removeHeader(utf8('HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nA: b\r\n\r\nContent-Encoding: x'), 'content-encoding'))).toBe('HTTP/1.1 200 OK\r\nA: b\r\n\r\nContent-Encoding: x');
   });
@@ -71,7 +66,7 @@ describe('curl export', () => {
   });
   it('builds a command with headers and a body, without Host and Content-Length', () => {
     const cmd = toCurl(utf8("POST /p?q='x' HTTP/1.1\r\nHost: h.local:8443\r\nCookie: a=1\r\nContent-Length: 5\r\n\r\nv=a'b"), target);
-    expect(cmd).toBe(`curl -i -k --path-as-is 'https://h.local:8443/p?q='\\''x'\\''' -H 'Cookie: a=1' --data-raw 'v=a'\\''b'`);
+    expect(cmd).toBe(`curl -g -i -k --path-as-is 'https://h.local:8443/p?q='\\''x'\\''' -H 'Cookie: a=1' -H 'Content-Type:' --data-raw 'v=a'\\''b'`);
   });
   it('keeps a Host header that differs from the target', () => {
     expect(toCurl(utf8('DELETE / HTTP/1.1\r\nHost: evil\r\n\r\n'), target)).toContain(`-X 'DELETE' 'https://h.local:8443/' -H 'Host: evil'`);
@@ -99,10 +94,6 @@ describe('intruder', () => {
     expect(requestCount('cluster_bomb', 3, two)).toBe(0);
     expect(requestCount('sniper', 0, two)).toBe(0);
     expect(requestCount('sniper', 1, [[]])).toBe(0);
-  });
-  it('writes markers as C2 A7 even in a latin1 template', () => {
-    const bytes = templateBytes({ text: 'GET /§é§ HTTP/1.1', encoding: 'latin1', bodyCrlf: false });
-    expect(hexEncode(bytes)).toContain('c2a7e9c2a7');
   });
   it('makes number ranges and applies transforms in order', () => {
     expect(numberRange(8, 11, 1, 3)).toEqual(['008', '009', '010', '011']);

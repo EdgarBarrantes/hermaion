@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { decodeText, isBinary, bytesToLatin1 } from '../lib/bytes';
+  import { decodeText, isBinary } from '../lib/bytes';
   import { size } from '../lib/format';
   import { headerValue, messageBytes, parseHead } from '../lib/http';
-  import { prettyForm, prettyJson, prettyMarkup, wrapLongLines } from '../lib/pretty';
+  import { offload } from '../lib/offload';
+  import { decodePrefix, formatBody, VIEW_MAX } from '../lib/pretty';
   import type { Message } from '../lib/types';
   import CodeEditor from './CodeEditor.svelte';
   import HexView from './HexView.svelte';
@@ -16,6 +17,7 @@
   } = $props();
 
   const LIMIT = 256 * 1024;
+  const HEADER_ROWS = 1000;
   type Tab = 'pretty' | 'raw' | 'hex' | 'headers';
   let tab = $state<Tab>((localStorage.getItem('hermes.tab.' + 'view') as Tab) || 'pretty');
   let showOriginal = $state(false);
@@ -36,27 +38,50 @@
   const parts = $derived.by(() => {
     if (!shown) return null;
     const { raw, head, body } = messageBytes(shown);
-    const headText = decodeText(head).text.replace(/\r\n/g, '\n').replace(/\n+$/, '');
+    // Head lines end at the first blank one, so only the tail can hold several newlines.
+    const headText = decodeText(head).text.replace(/\r\n/g, '\n');
+    let end = headText.length;
+    while (headText[end - 1] === '\n') end--;
     const parsed = parseHead(head);
-    return { raw, head, body, headText, parsed, binary: isBinary(body), type: headerValue(parsed.headers, 'content-type') ?? '' };
+    return { raw, head, body, rawHead: decodeText(head).text, headText: headText.slice(0, end), parsed, binary: isBinary(body), type: headerValue(parsed.headers, 'content-type') ?? '' };
   });
 
   const effective = $derived<Tab>(parts?.binary && (tab === 'pretty' || tab === 'raw') ? 'hex' : tab);
   const clipped = $derived(!!parts && !loadAll && parts.body.length > LIMIT);
 
-  const text = $derived.by(() => {
-    if (!parts || (effective !== 'pretty' && effective !== 'raw')) return '';
-    const body = clipped ? parts.body.subarray(0, LIMIT) : parts.body;
-    let s = clipped ? bytesToLatin1(body) : decodeText(body).text;
-    s = s.replace(/\r\n/g, '\n');
-    if (effective === 'pretty' && !clipped) {
-      const t = parts.type.toLowerCase();
-      if (t.includes('json') || /^\s*[[{]/.test(s)) s = prettyJson(s) ?? s;
-      else if (/html|xml|svg/.test(t)) s = prettyMarkup(s);
-      else if (t.includes('x-www-form-urlencoded')) s = prettyForm(s);
-    }
-    return parts.headText + (s ? '\n\n' + wrapLongLines(s) : '\n');
+  // What can be shown as text: the first part until asked, and never more than the ceiling.
+  const source = $derived.by(() => {
+    if (!parts || (effective !== 'pretty' && effective !== 'raw')) return null;
+    const max = clipped ? LIMIT : VIEW_MAX;
+    const s = parts.body.length > max ? decodePrefix(parts.body.subarray(0, max)) : decodeText(parts.body).text;
+    // Raw keeps every CR and LF. Pretty lays the message out again, so there CRLF is just a break.
+    const exact = effective === 'raw';
+    return { exact, head: exact ? parts.rawHead : parts.headText, body: exact ? s : s.replace(/\r\n/g, '\n'), type: parts.type, format: !exact && !clipped };
   });
+
+  // Small bodies are formatted at once. Larger ones go to a worker and show as they are until then.
+  const formatter = offload();
+  $effect(() => () => formatter.stop());
+  let later = $state.raw<{ of: object; text: string; note: string } | null>(null);
+  $effect(() => {
+    const s = source;
+    if (!s?.format || s.body.length <= LIMIT) return;
+    formatter.run({ op: 'format', text: s.body, type: s.type }).then(
+      (r) => (later = { of: s, ...r }),
+      (e: Error) => (later = { of: s, text: s.body, note: e.message }),
+    );
+  });
+  const shownBody = $derived.by(() => {
+    const s = source;
+    if (!s) return null;
+    if (!s.format) return { text: s.body, note: '' };
+    if (s.body.length <= LIMIT) return formatBody(s.body, s.type);
+    return later?.of === s ? later : { text: s.body, note: 'Formatting.' };
+  });
+  // Long lines are wrapped by the editor, so these are the lines as received.
+  const text = $derived(
+    !source || !shownBody ? '' : source.exact ? source.head + shownBody.text : source.head + (shownBody.text ? '\n\n' + shownBody.text : '\n'),
+  );
 
   function pick(t: Tab) {
     tab = t;
@@ -77,12 +102,16 @@
     {#if original}
       <label class="check" title="This message was changed by intercept or a match and replace rule"><input type="checkbox" bind:checked={showOriginal} />Show original</label>
     {/if}
-    {#if parts}<span class="dim mono length">{size(parts.body.length)}{shown?.content_encoding ? ` ${shown.content_encoding} decoded` : ''}</span>{/if}
+    {#if parts}<span class="dim mono length">{size(parts.body.length)}{shown?.content_encoding ? ` ${shown.content_encoding}${shown.decoded ? ' decoded' : ''}` : ''}</span>{/if}
     {#if effective === 'pretty' || effective === 'raw'}<button class="btn plain" title="Find in message (Ctrl+F)" onclick={() => editor?.find()}>Find</button>{/if}
   </div>
   {#if shown?.truncated}<div class="note">Only the first part of this body was stored (it is over the size limit).</div>{/if}
   {#if clipped && (effective === 'pretty' || effective === 'raw')}
     <div class="note">Showing the first {size(LIMIT)} of {size(parts!.body.length)}. <button class="btn" onclick={() => (loadAll = true)}>Load all</button></div>
+  {/if}
+  {#if shownBody?.note}<div class="note">{shownBody.note}</div>{/if}
+  {#if parts && parts.body.length > VIEW_MAX && !clipped && (effective === 'pretty' || effective === 'raw')}
+    <div class="note">Text view shows the first {size(VIEW_MAX)}. Hex shows the whole body.</div>
   {/if}
   <div class="fill">
     {#if !parts}
@@ -94,14 +123,17 @@
         <p class="mono start">{parts.parsed.startLine}</p>
         <table>
           <tbody>
-            {#each parts.parsed.headers as [name, value], i (i)}
+            {#each parts.parsed.headers.slice(0, HEADER_ROWS) as [name, value], i (i)}
               <tr><th>{name}</th><td>{value}</td></tr>
             {/each}
           </tbody>
         </table>
+        {#if parts.parsed.headers.length > HEADER_ROWS}<p class="dim">Showing the first {HEADER_ROWS} of {parts.parsed.headers.length} headers. Raw shows all.</p>{/if}
       </div>
     {:else}
-      <CodeEditor bind:this={editor} value={text} readonly label="{side} text" />
+      {#key effective}
+        <CodeEditor bind:this={editor} value={text} readonly ends={effective === 'raw'} label="{side} text" />
+      {/key}
     {/if}
   </div>
 </div>

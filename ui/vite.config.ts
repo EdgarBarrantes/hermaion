@@ -1,5 +1,31 @@
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+
+/** True for a request from no web page at all, or from a page this dev server served. */
+function ownPage(req: IncomingMessage): boolean {
+  const { origin, host = '' } = req.headers;
+  // A loopback name only: any other could be rebound to point here.
+  if (!/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(host)) return false;
+  return origin === undefined || origin === `http://${host}`;
+}
+
+/**
+ * The backend only answers its own Origin, so ours is swapped for that one. A foreign Origin
+ * is refused here, or any web page could read the events stream through the dev server.
+ */
+function guard(backendOrigin: string) {
+  return (req: IncomingMessage, res?: ServerResponse) => {
+    if (ownPage(req)) {
+      if (req.headers.origin !== undefined) req.headers.origin = backendOrigin;
+      return;
+    }
+    // Returning a string after answering stops Vite from proxying the request.
+    if (res) res.writeHead(403).end();
+    else req.socket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+    return req.url;
+  };
+}
 
 export default defineConfig(async ({ command }) => {
   const plugins = [svelte()];
@@ -18,7 +44,7 @@ export default defineConfig(async ({ command }) => {
               target: `http://${backend}`,
               ws: true,
               changeOrigin: true,
-              headers: { origin: `http://${backend}` },
+              bypass: guard(`http://${backend}`),
             },
           },
     },

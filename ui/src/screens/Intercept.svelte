@@ -8,6 +8,10 @@
   import Split from '../components/Split.svelte';
   import { app, attempt, loadIntercept, setIntercept, toggleIntercept } from '../state/app.svelte';
   import { isBinary } from '../lib/bytes';
+  import { Drafts, forwardAll, sameHeld } from '../state/intercept';
+
+  /** A larger binary body would make the text editor slow; it is shown as hex. */
+  const BINARY_EDIT_MAX = 256 * 1024;
 
   let chosen = $state<number | null>(null);
   let updateLength = $state(true);
@@ -17,27 +21,27 @@
   const item = $derived(app.intercept.queue.find((q) => q.id === chosen) ?? app.intercept.queue[0] ?? null);
 
   // Edits are kept per held message until it leaves the queue.
-  const drafts = new Map<number, EditableMessage>();
-  let current = $state.raw<{ id: number; edit: EditableMessage; binary: boolean } | null>(null);
+  const drafts = new Drafts<EditableMessage>();
+  let current = $state.raw<{ item: InterceptItem; edit: EditableMessage; hex: boolean } | null>(null);
   $effect(() => {
     const it = item;
     if (!it) {
       current = null;
       return;
     }
-    if (current?.id === it.id) return;
+    if (current && sameHeld(current.item, it)) return;
     const { raw, body } = messageBytes(it.message);
-    current = { id: it.id, edit: drafts.get(it.id) ?? toEditable(raw), binary: isBinary(body) };
+    current = { item: it, edit: drafts.get(it) ?? toEditable(raw), hex: isBinary(body) && body.length > BINARY_EDIT_MAX };
   });
 
   function edited(text: string) {
     if (!current) return;
     current.edit = { ...current.edit, text };
-    drafts.set(current.id, current.edit);
+    drafts.set(current.item, current.edit);
   }
 
   function output(it: InterceptItem): string | undefined {
-    const draft = drafts.get(it.id);
+    const draft = drafts.get(it);
     if (!draft) return undefined;
     const original = messageBytes(it.message).raw;
     if (draft.text === toEditable(original).text) return undefined;
@@ -48,26 +52,27 @@
     return bytesToB64(bytes);
   }
 
+  function dequeue(id: number) {
+    drafts.delete(id);
+    app.intercept.queue = app.intercept.queue.filter((q) => q.id !== id);
+  }
+
   async function act(kind: 'forward' | 'drop' | 'all') {
     if (busy || (kind !== 'all' && !item)) return;
     busy = true;
     const it = item!;
-    if (kind === 'all') {
-      // Forward the edited messages first so their changes are not lost.
-      for (const q of app.intercept.queue) {
-        const raw = output(q);
-        if (raw) await attempt(api.forward(q.id, raw));
+    try {
+      if (kind === 'all') {
+        if (await attempt(forwardAll(app.intercept.queue, output, api, dequeue))) drafts.clear();
+      } else {
+        // Inside an async function, so an edit that cannot be encoded is shown like any error.
+        const run = async () => (kind === 'forward' ? api.forward(it.id, output(it)) : api.drop(it.id));
+        if (await attempt(run())) dequeue(it.id);
       }
-      if (await attempt(api.forwardAll())) drafts.clear();
-    } else {
-      const done = await attempt(kind === 'forward' ? api.forward(it.id, output(it)) : api.drop(it.id));
-      if (done) {
-        drafts.delete(it.id);
-        app.intercept.queue = app.intercept.queue.filter((q) => q.id !== it.id);
-      }
+      await loadIntercept();
+    } finally {
+      busy = false;
     }
-    await loadIntercept();
-    busy = false;
   }
 
   function key(e: KeyboardEvent) {
@@ -123,19 +128,19 @@
                 <h2 class={item.kind === 'request' ? 'out-title' : 'in-title'}>Held {item.kind}</h2>
                 <span class="mono dim grow">{item.summary.method} {flowUrl(item.summary)}</span>
                 <label class="check" title="Content-Length tells the server how many body bytes follow. Leave this on unless you are testing what happens when it is wrong."><input type="checkbox" bind:checked={updateLength} />Update Content-Length</label>
-                <button class="btn plain" onclick={() => editor?.find()} disabled={current.binary}>Find</button>
+                <button class="btn plain" onclick={() => editor?.find()} disabled={current.hex}>Find</button>
               </div>
               {#if item.message.truncated}<div class="bar error">This body is truncated. Editing it would send only the stored part.</div>{/if}
               <div class="fill">
-                {#if current.binary}
+                {#if current.hex}
                   <HexView bytes={messageBytes(item.message).raw} />
                 {:else}
-                  {#key current.id}
+                  {#key current}
                     <CodeEditor bind:this={editor} value={current.edit.text} onchange={edited} onsubmit={() => act('forward')} label="Held message" />
                   {/key}
                 {/if}
               </div>
-              {#if current.binary}<div class="bar hint">Binary body: it can be forwarded or dropped, not edited.</div>{/if}
+              {#if current.hex}<div class="bar hint">Large binary body: it can be forwarded or dropped, not edited.</div>{/if}
             </div>
           {/if}
         {/snippet}

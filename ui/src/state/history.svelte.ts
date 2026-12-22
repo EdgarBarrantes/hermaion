@@ -2,7 +2,7 @@
 import { api } from '../lib/api';
 import { FlowStore, flowMatches, type SortKey } from '../lib/flowstore';
 import type { Flow, FlowQuery, ServerEvent } from '../lib/types';
-import { attempt, listen } from './app.svelte';
+import { app, attempt, listen } from './app.svelte';
 
 const PAGE = 1000;
 export const store = new FlowStore();
@@ -25,6 +25,13 @@ export const view = { anchor: 0, shift: (_rows: number) => {} };
 
 let generation = 0;
 let abort: AbortController | null = null;
+/**
+ * Flow events seen while a page is on its way. The reply may be older than they are, so
+ * they are applied again on top of it.
+ */
+let during: Map<number, Flow> | null = null;
+/** The list was asked for before the events socket was open, so events could slip past. */
+let blind = false;
 
 export async function reload() {
   const gen = ++generation;
@@ -32,6 +39,9 @@ export async function reload() {
   abort = new AbortController();
   hist.loading = true;
   missing.clear();
+  blind = app.connection !== 'open';
+  // What came before this request is in its reply.
+  during = new Map();
   try {
     const res = await api.flows({ ...$state.snapshot(hist.query), limit: PAGE }, abort.signal);
     if (gen !== generation) return;
@@ -39,10 +49,14 @@ export async function reload() {
     store.upsert(res.flows);
     hist.total = res.total;
     hist.version++;
+    applyFlows(during!);
   } catch (e) {
     if (gen === generation) attempt(Promise.reject(e));
   } finally {
-    if (gen === generation) hist.loading = false;
+    if (gen === generation) {
+      hist.loading = false;
+      during = null;
+    }
   }
 }
 
@@ -50,12 +64,17 @@ export async function loadMore(): Promise<boolean> {
   if (hist.loading || store.size === 0 || store.size >= hist.total) return false;
   const gen = generation;
   hist.loading = true;
+  during = new Map();
   const res = await attempt(api.flows({ ...$state.snapshot(hist.query), limit: PAGE, before_id: store.minId }, abort?.signal));
   if (gen !== generation) return false;
   hist.loading = false;
+  const seen: Map<number, Flow> = during!;
+  during = null;
   if (!res) return false;
   if (res.flows.length === 0) hist.total = store.size;
   view.shift(store.upsert(res.flows, view.anchor));
+  // Only the rows of this page: the others were applied as they arrived.
+  applyFlows(new Map(res.flows.flatMap((f) => (seen.has(f.id) ? [[f.id, seen.get(f.id)!] as const] : []))));
   hist.version++;
   return res.flows.length > 0;
 }
@@ -93,19 +112,27 @@ function fetchMissing() {
 
 function onEvents(batch: ServerEvent[]) {
   const latest = new Map<number, Flow>();
-  let touched = false;
+  let again = false;
   for (const e of batch) {
     if (e.type === 'flows.cleared') {
+      // Sent after any deletion, so what is left has to be asked for again.
       latest.clear();
       store.clear();
       missing.clear();
       hist.total = 0;
       hist.selected = null;
       hist.marked = new Set();
-      touched = true;
+      hist.version++;
+      again = true;
     } else if (e.type === 'flow.new' || e.type === 'flow.update') latest.set(e.flow.id, e.flow);
-    else if (e.type === 'scope.changed') reload();
+    else if (e.type === 'scope.changed') again = true;
   }
+  if (again) reload();
+  if (during) for (const [id, f] of latest) during.set(id, f);
+  applyFlows(latest);
+}
+
+function applyFlows(latest: Map<number, Flow>) {
   const upsert: Flow[] = [];
   const drop: number[] = [];
   for (const f of latest.values()) {
@@ -129,7 +156,7 @@ function onEvents(batch: ServerEvent[]) {
   if (missing.size) fetchMissing();
   if (upsert.length) view.shift(store.upsert(upsert, view.anchor));
   if (drop.length) store.remove(drop);
-  if (upsert.length || drop.length || touched) hist.version++;
+  if (upsert.length || drop.length) hist.version++;
 }
 
 export function removeLocal(ids: number[]) {
@@ -140,4 +167,4 @@ export function removeLocal(ids: number[]) {
   hist.version++;
 }
 
-listen({ events: onEvents, resync: reload });
+listen({ events: onEvents, resync: reload, opened: () => blind && reload() });

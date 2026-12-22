@@ -33,7 +33,7 @@ export const utf8 = (s: string): Uint8Array<ArrayBuffer> => encoder.encode(s) as
 
 export type TextEncodingName = 'utf-8' | 'latin1';
 
-/** UTF-8 when the bytes are valid UTF-8 (round trips exactly), otherwise one char per byte. */
+/** For viewers only: UTF-8 when the bytes are valid UTF-8, otherwise one char per byte. */
 export function decodeText(b: Uint8Array): { text: string; encoding: TextEncodingName } {
   try {
     return { text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(b), encoding: 'utf-8' };
@@ -42,10 +42,81 @@ export function decodeText(b: Uint8Array): { text: string; encoding: TextEncodin
   }
 }
 
-export function encodeText(s: string, encoding: TextEncodingName): Uint8Array<ArrayBuffer> {
-  // Characters above U+00FF cannot be written as latin1, so fall back rather than corrupt them.
-  if (encoding === 'latin1' && !/[^\x00-\xff]/.test(s)) return latin1ToBytes(s);
-  return utf8(s);
+/** Length of the valid UTF-8 sequence at `i`, or 0. */
+function sequence(b: Uint8Array, i: number): number {
+  const c = b[i];
+  if (c < 0x80) return 1;
+  const n = c >= 0xc2 && c <= 0xdf ? 2 : c >= 0xe0 && c <= 0xef ? 3 : c >= 0xf0 && c <= 0xf4 ? 4 : 0;
+  if (!n || i + n > b.length) return 0;
+  // Overlong forms, surrogates and code points past U+10FFFF are not UTF-8.
+  const low = c === 0xe0 ? 0xa0 : c === 0xf0 ? 0x90 : 0x80;
+  const high = c === 0xed ? 0x9f : c === 0xf4 ? 0x8f : 0xbf;
+  if (b[i + 1] < low || b[i + 1] > high) return 0;
+  for (let k = 2; k < n; k++) if ((b[i + k] & 0xc0) !== 0x80) return 0;
+  return n;
+}
+
+/**
+ * Bytes as editor text, one to one. Valid UTF-8 becomes its characters. Any other byte
+ * becomes the lone surrogate U+DC00 + byte, which no valid text contains, so
+ * encodeWire(decodeWire(b)) is b for every b.
+ */
+export function decodeWire(b: Uint8Array): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(b);
+  } catch {
+    const units = new Uint16Array(b.length);
+    let at = 0;
+    for (let i = 0; i < b.length; ) {
+      const n = sequence(b, i);
+      const c = b[i];
+      if (n === 0) units[at++] = 0xdc00 + c;
+      else if (n === 1) units[at++] = c;
+      else if (n === 2) units[at++] = ((c & 0x1f) << 6) | (b[i + 1] & 0x3f);
+      else if (n === 3) units[at++] = ((c & 0x0f) << 12) | ((b[i + 1] & 0x3f) << 6) | (b[i + 2] & 0x3f);
+      else {
+        const p = (((c & 7) << 18) | ((b[i + 1] & 0x3f) << 12) | ((b[i + 2] & 0x3f) << 6) | (b[i + 3] & 0x3f)) - 0x10000;
+        units[at++] = 0xd800 + (p >> 10);
+        units[at++] = 0xdc00 + (p & 0x3ff);
+      }
+      i += n || 1;
+    }
+    let s = '';
+    for (let i = 0; i < at; i += 0x8000) s += String.fromCharCode.apply(null, units.subarray(i, Math.min(at, i + 0x8000)) as unknown as number[]);
+    return s;
+  }
+}
+
+/** Inverse of decodeWire. Characters are written as UTF-8, raw bytes as themselves. */
+export function encodeWire(s: string): Uint8Array<ArrayBuffer> {
+  // With the u flag this never matches the second half of a real pair.
+  if (!/[\udc80-\udcff]/u.test(s)) return utf8(s);
+  const out = new Uint8Array(s.length * 3);
+  let at = 0;
+  for (let i = 0; i < s.length; i++) {
+    let c = s.charCodeAt(i);
+    if (c < 0x80) out[at++] = c;
+    else if (c < 0x800) {
+      out[at++] = 0xc0 | (c >> 6);
+      out[at++] = 0x80 | (c & 0x3f);
+    } else if (c >= 0xdc80 && c <= 0xdcff) out[at++] = c - 0xdc00;
+    else {
+      const low = c >= 0xd800 && c <= 0xdbff ? s.charCodeAt(i + 1) : 0;
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        i++;
+        c = 0x10000 + ((c - 0xd800) << 10) + (low - 0xdc00);
+        out[at++] = 0xf0 | (c >> 18);
+        out[at++] = 0x80 | ((c >> 12) & 0x3f);
+      } else {
+        // Half a pair is not a character. TextEncoder writes U+FFFD too.
+        if (c >= 0xd800 && c <= 0xdfff) c = 0xfffd;
+        out[at++] = 0xe0 | (c >> 12);
+      }
+      out[at++] = 0x80 | ((c >> 6) & 0x3f);
+      out[at++] = 0x80 | (c & 0x3f);
+    }
+  }
+  return out.slice(0, at);
 }
 
 export function concatBytes(...parts: Uint8Array[]): Uint8Array<ArrayBuffer> {

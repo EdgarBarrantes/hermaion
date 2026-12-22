@@ -65,6 +65,11 @@ dir, drive the feature through the proxy or the API against the lab, look at the
 process. For UI work, look at screenshots of what you changed. A feature you did not see working
 is reported as "built, not verified", never as done.
 
+Measuring in headless Chrome: a long task started from a DevTools `Runtime.evaluate` call is not
+reported by `PerformanceObserver`, so the reading is 0 ms. Start the click from a `setTimeout`.
+A second Vite dev server in the same project needs `--bypass-lock`. Time limits in tests should
+take the best of three runs: other agents load the machine.
+
 ## The report
 
 Your last message goes to the coordinator, not the owner. Keep it factual and in this order:
