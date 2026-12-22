@@ -1,8 +1,8 @@
 <script lang="ts">
   import { api } from '../lib/api';
-  import { bytesToB64 } from '../lib/bytes';
-  import { flowUrl, fromEditable, messageBytes, removeHeader, toEditable, updateContentLength, wasDecoded, type EditableMessage } from '../lib/http';
-  import type { InterceptItem } from '../lib/types';
+  import { b64ToBytes, bytesToB64 } from '../lib/bytes';
+  import { CHUNKS_MISSING, chunksMissing, flowUrl, fromEditable, messageBytes, reframe, removeHeader, toEditable, updateContentLength, wasDecoded, type EditableMessage } from '../lib/http';
+  import type { HeldItem, InterceptItem } from '../lib/types';
   import CodeEditor from '../components/CodeEditor.svelte';
   import HexView from '../components/HexView.svelte';
   import Split from '../components/Split.svelte';
@@ -22,7 +22,12 @@
 
   // Edits are kept per held message until it leaves the queue.
   const drafts = new Drafts<EditableMessage>();
+  $effect(() => drafts.keep(app.intercept.queue));
   let current = $state.raw<{ item: InterceptItem; edit: EditableMessage; hex: boolean } | null>(null);
+  function open(it: InterceptItem) {
+    const { raw, body } = messageBytes(it.message);
+    current = { item: it, edit: drafts.get(it) ?? toEditable(raw), hex: isBinary(body) && body.length > BINARY_EDIT_MAX };
+  }
   $effect(() => {
     const it = item;
     if (!it) {
@@ -30,27 +35,42 @@
       return;
     }
     if (current && sameHeld(current.item, it)) return;
-    const { raw, body } = messageBytes(it.message);
-    current = { item: it, edit: drafts.get(it) ?? toEditable(raw), hex: isBinary(body) && body.length > BINARY_EDIT_MAX };
+    if (it.message) return open(it as InterceptItem);
+    // Listed without its content: ask for this one.
+    current = null;
+    let wanted = true;
+    attempt(api.interceptItem(it.id)).then((full) => wanted && full && open(full));
+    return () => (wanted = false);
   });
 
   function edited(text: string) {
     if (!current) return;
     current.edit = { ...current.edit, text };
     drafts.set(current.item, current.edit);
+    edits++;
   }
 
-  function output(it: InterceptItem): string | undefined {
+  function output(it: HeldItem): string | undefined {
     const draft = drafts.get(it);
     if (!draft) return undefined;
-    const original = messageBytes(it.message).raw;
+    const { message } = drafts.item(it.id)!;
+    const original = messageBytes(message).raw;
     if (draft.text === toEditable(original).text) return undefined;
     let bytes = fromEditable(draft);
     // The editor holds the decompressed body, so it is sent as plain text.
-    if (wasDecoded(it.message)) bytes = removeHeader(bytes, 'content-encoding');
-    if (updateLength) bytes = updateContentLength(bytes);
+    if (wasDecoded(message)) bytes = removeHeader(bytes, 'content-encoding');
+    // The proxy took the chunks off the body it received, and what is sent back is used as given.
+    if (updateLength) bytes = updateContentLength(chunksMissing(original) ? reframe(bytes) : bytes);
     return bytesToB64(bytes);
   }
+
+  // Drafts are plain objects, so a count says when one has changed.
+  let edits = $state(0);
+  const unframed = $derived.by(() => {
+    void edits;
+    const out = current && output(current.item);
+    return !!out && chunksMissing(b64ToBytes(out));
+  });
 
   function dequeue(id: number) {
     drafts.delete(id);
@@ -122,7 +142,7 @@
           </div>
         {/snippet}
         {#snippet b()}
-          {#if item && current}
+          {#if item && current && sameHeld(current.item, item)}
             <div class="col">
               <div class="bar">
                 <h2 class={item.kind === 'request' ? 'out-title' : 'in-title'}>Held {item.kind}</h2>
@@ -130,10 +150,11 @@
                 <label class="check" title="Content-Length tells the server how many body bytes follow. Leave this on unless you are testing what happens when it is wrong."><input type="checkbox" bind:checked={updateLength} />Update Content-Length</label>
                 <button class="btn plain" onclick={() => editor?.find()} disabled={current.hex}>Find</button>
               </div>
-              {#if item.message.truncated}<div class="bar error">This body is truncated. Editing it would send only the stored part.</div>{/if}
+              {#if current.item.message.truncated}<div class="bar error">This body is truncated. Editing it would send only the stored part.</div>{/if}
+              {#if unframed}<div class="bar hint" role="status">{CHUNKS_MISSING}</div>{/if}
               <div class="fill">
                 {#if current.hex}
-                  <HexView bytes={messageBytes(item.message).raw} />
+                  <HexView bytes={messageBytes(current.item.message).raw} />
                 {:else}
                   {#key current}
                     <CodeEditor bind:this={editor} value={current.edit.text} onchange={edited} onsubmit={() => act('forward')} label="Held message" />

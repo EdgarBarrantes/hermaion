@@ -50,9 +50,12 @@ export type WsMessage = {
   flow_id: number;
   ts: number;
   dir: 'out' | 'in';
-  opcode: 'text' | 'binary' | 'ping' | 'pong' | 'close';
+  opcode: 'text' | 'binary' | 'ping' | 'pong' | 'close' | 'other' | 'notice';
+  /** In an event only the start of the payload. */
   data_b64: string;
   len: number;
+  /** Bytes recorded. */
+  stored?: number;
 };
 
 export type InterceptItem = {
@@ -63,11 +66,14 @@ export type InterceptItem = {
   message: Message;
 };
 
+/** A queued message as listed: past a size budget it comes without its content. */
+export type HeldItem = Omit<InterceptItem, 'message'> & { message: Message | null };
+
 export type InterceptState = {
   enabled: boolean;
   responses: boolean;
   scope_only?: boolean;
-  queue: InterceptItem[];
+  queue: HeldItem[];
 };
 
 export type ScopeRule = {
@@ -145,6 +151,10 @@ export type RepeaterTab = {
   target: Target;
   raw_b64: string;
   history: number[];
+  /** UI state the server only stores. Absent means on. */
+  update_length?: boolean;
+  /** Absent means off. */
+  http2?: boolean;
 };
 
 export type Settings = {
@@ -152,12 +162,20 @@ export type Settings = {
   verify_upstream_tls: boolean;
   max_body_mb: number;
   intercept_skip_mime: string[];
+  max_proxy_connections: number;
+  /** Idle limits in seconds, 0 for none. */
+  client_idle_timeout_s: number;
+  head_timeout_s: number;
+  connect_timeout_s: number;
+  response_timeout_s: number;
+  body_idle_timeout_s: number;
 };
 
 export type ServerEvent =
   | { type: 'flow.new' | 'flow.update'; flow: Flow }
   | { type: 'flows.cleared' }
   | { type: 'ws.message'; message: WsMessage }
+  | { type: 'ws.more'; flow_id: number }
   | { type: 'intercept.changed'; enabled: boolean; responses: boolean; queue: Omit<InterceptItem, 'message'>[] }
   | { type: 'intruder.progress'; attack: Attack; result: AttackResult | null }
   | { type: 'scope.changed' | 'rules.changed' | 'settings.changed' };

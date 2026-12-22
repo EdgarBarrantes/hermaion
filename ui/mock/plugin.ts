@@ -33,7 +33,7 @@ export function mockBackend(): Plugin {
     exclude: [{ enabled: true, scheme: 'any', host: 'shop.lab.local', port: null, path_prefix: '/logout' }],
   };
   let rules: ReplaceRule[] = [{ id: 1, enabled: false, comment: 'Pretend to be an old browser', target: 'request_head', is_regex: true, find: '^User-Agent: .*$', replace: 'User-Agent: Mozilla/4.0', scope_only: true }];
-  let settings: Settings = { upstream_proxy: null, verify_upstream_tls: false, max_body_mb: 10, intercept_skip_mime: ['image', 'css', 'js'] };
+  let settings: Settings = { upstream_proxy: null, verify_upstream_tls: false, max_body_mb: 10, intercept_skip_mime: ['image', 'css', 'js'], max_proxy_connections: 512, client_idle_timeout_s: 120, head_timeout_s: 30, connect_timeout_s: 15, response_timeout_s: 120, body_idle_timeout_s: 300 };
   let tabs: RepeaterTab[] = [];
   const intercept = { enabled: false, responses: false, scope_only: false };
   let queue: InterceptItem[] = [];
@@ -313,8 +313,9 @@ export function mockBackend(): Plugin {
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify(value));
     };
-    if (method !== 'GET' && req.headers['x-hermes'] !== '1') return reply(403, { error: 'Missing X-Hermes header.' });
-    if (url.pathname === '/ca.pem' || url.pathname === '/ca.der') {
+    const download = method === 'GET' && (url.pathname === '/ca.pem' || url.pathname === '/ca.der');
+    if (!download && req.headers['x-hermes'] !== '1') return reply(403, { error: 'This request needs the header X-Hermes: 1.' });
+    if (download) {
       res.setHeader('Content-Type', 'application/x-pem-file');
       return res.end('-----BEGIN CERTIFICATE-----\nbW9jaw==\n-----END CERTIFICATE-----\n');
     }

@@ -1,5 +1,5 @@
 // Typed client for the REST routes. Same origin, relative URLs.
-import type { Attack, AttackMode, AttackResult, Flow, FlowDetail, FlowQuery, InterceptState, RepeaterTab, ReplaceRule, Scope, Settings, SitemapHost, Status, Target, WsMessage } from './types';
+import type { Attack, AttackMode, AttackResult, Flow, FlowDetail, FlowQuery, InterceptItem, InterceptState, RepeaterTab, ReplaceRule, Scope, Settings, SitemapHost, Status, Target, WsMessage } from './types';
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -8,8 +8,8 @@ export class ApiError extends Error {
 }
 
 async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, keepalive = false): Promise<T> {
-  const headers: Record<string, string> = {};
-  if (method !== 'GET') headers['X-Hermes'] = '1';
+  // The backend answers nothing under /api without it, so no other page can ask.
+  const headers: Record<string, string> = { 'X-Hermes': '1' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   let res: Response;
   try {
@@ -62,9 +62,10 @@ export const api = {
   deleteFlows: (ids?: number[]) =>
     call<{ deleted: number }>('DELETE', '/flows' + query({ ids: ids?.join(',') }), ids ? { ids } : undefined),
   wsMessages: (id: number, after_id?: number, limit = 1000) =>
-    call<{ messages: WsMessage[] }>('GET', `/flows/${id}/ws` + query({ after_id, limit })),
+    call<{ messages: WsMessage[]; more?: boolean }>('GET', `/flows/${id}/ws` + query({ after_id, limit })),
   sitemap: (scope_only: boolean) => call<{ hosts: SitemapHost[] }>('GET', '/sitemap' + query({ scope_only })),
   intercept: () => call<InterceptState>('GET', '/intercept'),
+  interceptItem: (id: number) => call<InterceptItem>('GET', `/intercept/${id}`),
   setIntercept: (p: { enabled?: boolean; responses?: boolean; scope_only?: boolean }) => call<InterceptState>('PUT', '/intercept', p),
   forward: (id: number, raw_b64?: string) => call<{ ok: boolean }>('POST', `/intercept/${id}/forward`, raw_b64 === undefined ? {} : { raw_b64 }),
   drop: (id: number) => call<{ ok: boolean }>('POST', `/intercept/${id}/drop`, {}),

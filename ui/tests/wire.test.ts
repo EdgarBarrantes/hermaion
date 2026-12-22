@@ -1,34 +1,17 @@
 // The user's bytes: nothing changes that was not edited. The model is at the top of src/lib/http.ts.
 import { EditorSelection, EditorState } from '@codemirror/state';
 import { describe, expect, it } from 'vitest';
-import { bodyStart, endingAt, pasted, typeEnding, wire, type Ending } from '../src/components/wire';
+import { asGiven, bodyStart, endingAt, isMarked, pasted, typeEnding, wire, type Ending } from '../src/components/wire';
 import { b64ToBytes, bytesToB64, bytesToLatin1, decodeWire, encodeWire, latin1ToBytes, utf8 } from '../src/lib/bytes';
 import { toCurl } from '../src/lib/curl';
-import { editableBytes, fromEditable, headLength, removeHeader, setHeader, setHttpVersion, toEditable, updateContentLength, wasDecoded } from '../src/lib/http';
+import { chunksMissing, editableBytes, fromEditable, headLength, reframe, removeHeader, setHeader, setHttpVersion, toEditable, updateContentLength, wasDecoded } from '../src/lib/http';
 import { clearMarkers, MARK, parsePositions, templateBytes } from '../src/lib/intruder';
 import { restoreSend } from '../src/lib/resend';
 import type { FlowDetail, Message, RepeaterTab } from '../src/lib/types';
+import { ALL, rnd } from './corpus';
 
 const L = latin1ToBytes;
 const str = bytesToLatin1;
-
-let seed = 20261222;
-const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
-
-// Pieces that break naive editors, so generated messages are full of awkward neighbours.
-const PIECES = ['\r', '\n', '\r\n', '\r\r\n', '\n\r', '\0', '\x7f', '\xa7', '\xc2\xa7', '\xc2', '\xff\xfe', '\xe2\x82\xac', '\xe2\x82', '\xf0\x9f\x98\x80', '\xf0\x9f',
-  '\xed\xa0\x80', '\xed\xb2\x80', '\xc0\xaf', '\xf4\x90\x80\x80', '\xef\xbb\xbf', '\xe2\x80\xa8', '\x85', 'e\xcc\x81', 'Host: a', 'X: ', 'abc', ' ', '\t'];
-const CORPUS = [
-  '', '\r', '\n', '\r\n', '\0', '\xff', '\xef\xbb\xbfGET / HTTP/1.1\r\n\r\n',
-  'POST /x HTTP/1.1\r\nHost: a\r\nX-Smuggle: a\rb\r\n\r\nline1\rline2',
-  'GET / HTTP/1.1\nHost: a\nX: 1\n\nbody', 'GET / HTTP/1.1\r\nHost: a\nX: 1\r\n\r\na\nb\r\nc', 'GET / HTTP/1.1\r\nHost: a', 'GET / HTTP/1.1\r\nHost: a\r\n', 'GET / HTTP/1.1\n\r\nx', 'GET / HTTP/1.1\r\n\nx',
-  'POST / HTTP/1.1\r\nHost: a\r\n\r\nx=1&bin=\xff\xfe\x80', 'POST / HTTP/1.1\r\n\r\nk=\xa7\x01\xa7&\xff', 'POST / HTTP/1.1\r\n\r\n\n\n\r\r\n\n',
-  'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 4\r\n\r\n5c\r\nGPOST / HTTP/1.1\r\n\r\n0\r\n\r\n',
-  String.fromCharCode(...Array.from({ length: 256 }, (_, i) => i)),
-].map(L);
-const GENERATED = Array.from({ length: 3000 }, (_, i) =>
-  i % 2 ? Uint8Array.from({ length: rnd(80) }, () => rnd(256)) : L(Array.from({ length: rnd(30) }, () => PIECES[rnd(PIECES.length)]).join('')));
-const ALL = [...CORPUS, ...GENERATED];
 
 const state = (raw: Uint8Array, choice: Ending = 'auto') =>
   EditorState.create({ doc: toEditable(raw).text, extensions: wire({ bodyOnly: false, editable: true, choice: () => choice }) });
@@ -71,18 +54,51 @@ describe('no edit, no change', () => {
 });
 
 describe('an edit changes only what was edited', () => {
-  it('keeps every byte before and after a random edit', () => {
+  it('keeps every byte before and after a random patch by the app', () => {
     for (const raw of ALL) {
       const s = state(raw);
       const text = s.doc.toString();
       const whole = (p: number) => (/[\ud800-\udbff]/.test(text[p - 1] ?? '') && /[\udc00-\udfff]/.test(text[p] ?? '') ? p - 1 : p);
       const [from, to] = [whole(rnd(text.length + 1)), whole(rnd(text.length + 1))].sort((a, b) => a - b);
       const insert = ['', 'Z', '€', '😀', '\r', '\n', '\r\n', '§'][rnd(8)];
-      const got = str(saved(s.update({ changes: { from, to, insert } }).state));
+      const got = str(saved(s.update({ changes: { from, to, insert }, annotations: asGiven.of(true) }).state));
       expect(got).toBe(str(encodeWire(text.slice(0, from))) + str(utf8(insert)) + str(encodeWire(text.slice(to))));
       expect(str(raw).startsWith(str(encodeWire(text.slice(0, from))))).toBe(true);
       expect(str(raw).endsWith(str(encodeWire(text.slice(to))))).toBe(true);
     }
+  });
+  it('never takes or splits half of a CRLF, wherever the edit came from', () => {
+    let hits = 0;
+    for (const raw of ALL)
+      for (const userEvent of ['input.drop', 'delete.line', 'input.type', undefined]) {
+        const s = state(raw);
+        const text = s.doc.toString();
+        const inside = (p: number) => text.slice(p - 1, p + 1) === '\r\n' && p > 0;
+        // Often at a line break, where it matters.
+        const place = () => (rnd(2) ? rnd(text.length + 1) : Math.max(0, text.indexOf('\n', rnd(text.length + 1))));
+        const [from, to] = [place(), rnd(2) ? place() : -1].sort((a, b) => a - b).map((p, _, all) => (p < 0 ? Math.max(...all) : p));
+        const insert = ['', 'Z', '\r\n', 'a\nb'][rnd(4)];
+        if (inside(from) || inside(to)) hits++;
+        const after = s.update({ changes: { from, to, insert }, userEvent }).state;
+        const start = inside(from) ? from - 1 : from;
+        const end = !inside(to) ? to : inside(from) ? to - 1 : to + 1;
+        const doc = after.doc.toString();
+        expect(doc).toBe(text.slice(0, start) + insert + text.slice(end));
+        const { anchor, head } = after.selection.main;
+        for (const p of [anchor, head]) expect(p > 0 && doc.slice(p - 1, p + 1) === '\r\n').toBe(false);
+      }
+    expect(hits).toBeGreaterThan(500);
+  });
+  it('refuses every change to a read-only view but the app\'s own', () => {
+    const s = EditorState.create({ doc: 'a\r\nb', extensions: wire({ bodyOnly: false, editable: false, choice: () => 'auto' }) });
+    for (const userEvent of ['delete.line', 'input.type', 'input.replace.all', 'move.line', undefined])
+      expect(s.update({ changes: { from: 0, to: 3, insert: 'x' }, userEvent }).state.doc.toString()).toBe('a\r\nb');
+    expect(s.update({ changes: { from: 0, insert: 'x' }, annotations: asGiven.of(true) }).state.doc.toString()).toBe('xa\r\nb');
+  });
+  it('stops marking characters when too many come in at once', () => {
+    const s = state(L('a'));
+    expect(isMarked(s.update({ changes: { from: 0, insert: '\x01'.repeat(4000) } }).state)).toBe(true);
+    expect(isMarked(s.update({ changes: { from: 0, insert: '\x01'.repeat(6000) } }).state)).toBe(false);
   });
   it('finding: editing anything turns every lone CR into a line break', () => {
     const raw = L('POST /x HTTP/1.1\r\nHost: a\r\nX-Smuggle: a\rb\r\n\r\nline1\rline2');
@@ -128,6 +144,16 @@ describe('typing line endings', () => {
       expect(body === null ? null : encodeWire(s.sliceDoc(0, body)).length).toBe(ended ? n : null);
     }
   });
+  it('still finds it after edits, which do not read the whole message again', () => {
+    for (const raw of ALL) {
+      let s = state(raw);
+      for (let i = 0; i < 4; i++) {
+        const [from, to] = [rnd(s.doc.length + 1), rnd(s.doc.length + 1)].sort((a, b) => a - b);
+        s = s.update({ changes: { from, to: rnd(2) ? from : to, insert: ['', '\n', '\r', '\r\n\r\n', 'x'][rnd(5)] }, annotations: asGiven.of(true) }).state;
+        expect(s.field(bodyStart)).toBe(EditorState.create({ doc: s.doc, extensions: bodyStart }).field(bodyStart));
+      }
+    }
+  });
   it('never leaves the cursor between CR and LF', () => {
     const s = state(mixed);
     const at = s.doc.line(1).to;
@@ -153,7 +179,8 @@ describe('header-only actions patch the bytes', () => {
     for (const r of ALL) expect(str(setHeader(r, 'nope', 'x'))).toBe(str(r));
   });
   it('finding: updateContentLength rewrites requests that have Transfer-Encoding', () => {
-    for (const te of ['Transfer-Encoding: chunked', 'Transfer-Encoding : chunked', 'Transfer-Encoding: gzip', 'transfer-encoding:\tx', ' Transfer-Encoding: chunked', 'X: a\rTransfer-Encoding: chunked', 'X: a\nTransfer-Encoding: chunked']) {
+    for (const te of ['Transfer-Encoding: chunked', 'Transfer-Encoding : chunked', 'Transfer-Encoding: gzip', 'transfer-encoding:\tx', ' Transfer-Encoding: chunked', 'X: a\rTransfer-Encoding: chunked', 'X: a\nTransfer-Encoding: chunked',
+      'Transfer-Encoding\0: chunked', 'Transfer-Encoding chunked', 'X: a\x0bTransfer-Encoding: chunked', '"Transfer-Encoding": x']) {
       const r = `POST / HTTP/1.1\r\nContent-Length: 4\r\n${te}\r\n\r\nabcdefg`;
       expect(str(updateContentLength(L(r)))).toBe(r);
     }
@@ -163,6 +190,57 @@ describe('header-only actions patch the bytes', () => {
     expect(str(updateContentLength(L('POST / HTTP/1.1\r\n\r\n')))).toBe('POST / HTTP/1.1\r\nContent-Length: 0\r\n\r\n');
     expect(str(updateContentLength(L('GET / HTTP/1.1\nA: b\n\nxy')))).toBe('GET / HTTP/1.1\nA: b\nContent-Length: 2\n\nxy');
     expect(str(updateContentLength(L('POST / HTTP/1.1\r\nHost: a')))).toBe('POST / HTTP/1.1\r\nHost: a');
+  });
+});
+
+describe('odd heads', () => {
+  it('finding 12: leaves the length of a message with no blank line alone, as the sender does', () => {
+    for (const r of ['POST / HTTP/1.1\r\nContent-Length: 9\r\nabc', 'POST / HTTP/1.1\nContent-Length: 9\n', 'POST / HTTP/1.1', '']) expect(str(updateContentLength(L(r)))).toBe(r);
+  });
+  it('finding 12: takes a folded header as a whole', () => {
+    const r = (lines: string) => `GET / HTTP/1.1\r\nSet-Cookie: a\r\n${lines}X: 1\r\n\r\nabc`;
+    const folded = r('Content-Encoding:\r\n gzip\r\n\t, br\n');
+    expect(str(removeHeader(L(folded), 'content-encoding'))).toBe(r(''));
+    expect(str(setHeader(L(folded), 'content-encoding', 'br'))).toBe(r('Content-Encoding:br\n'));
+    expect(str(setHeader(L(r('Host: a\r\n b\r\n')), 'host', 'c'))).toBe(r('Host: c\r\n'));
+    expect(str(updateContentLength(L(r('Content-Length:\r\n 5\r\n'))))).toBe(r('Content-Length:\r\n 5\r\n'));
+    // A line that only looks folded is still found by its own name, as in the sender.
+    expect(str(removeHeader(L(r(' Y: 2\r\n')), 'y'))).toBe(r(''));
+    // The blank line is never taken for part of a header.
+    expect(str(removeHeader(L('GET / HTTP/1.1\r\nY: 1\r\n \r\n\r\n b'), 'y'))).toBe('GET / HTTP/1.1\r\n\r\n b');
+  });
+});
+
+describe('a chunked message whose chunks the proxy removed', () => {
+  const m = (headers: string, body: string) => `POST / HTTP/1.1\r\nHost: a\r\n${headers}\r\nX: 1\r\n\r\n${body}`;
+  const framed = (raw: string) => str(reframe(L(raw)));
+  it('gets the length of its body in place of the header', () => {
+    expect(framed(m('Transfer-Encoding: chunked', 'a=1\xff'))).toBe(m('Content-Length: 4', 'a=1\xff'));
+    expect(framed(m('transfer-encoding:Chunked ', ''))).toBe(m('Content-Length: 0', ''));
+    expect(framed('HTTP/1.1 200 OK\nTransfer-Encoding: chunked\n\nhi')).toBe('HTTP/1.1 200 OK\nContent-Length: 2\n\nhi');
+    const done = L(framed(m('Transfer-Encoding: chunked', 'abc')));
+    expect(str(updateContentLength(done))).toBe(str(done));
+    expect(chunksMissing(done)).toBe(false);
+  });
+  it('stays as typed when the body is chunk-encoded by hand', () => {
+    for (const body of ['0\r\n\r\n', '3\r\nabc\r\n0\r\n\r\n', 'A;x=y\r\n0123456789\r\n0\r\nTrailer: 1\r\n\r\n', '1\n\n\n0\n\n']) {
+      expect(framed(m('Transfer-Encoding: chunked', body))).toBe(m('Transfer-Encoding: chunked', body));
+      expect(chunksMissing(L(m('Transfer-Encoding: chunked', body)))).toBe(false);
+    }
+  });
+  it('stays as typed, with a warning, when the headers may be a smuggling test', () => {
+    for (const h of ['Transfer-Encoding: chunked\r\nContent-Length: 4', 'Transfer-Encoding: x\r\nTransfer-Encoding: chunked', 'Transfer-Encoding: gzip, chunked', 'Transfer-Encoding:\r\n chunked', 'Transfer-Encoding: chunked\r\nX: a\rTransfer-Encoding: x']) {
+      expect(framed(m(h, 'abc'))).toBe(m(h, 'abc'));
+      expect(chunksMissing(L(m(h, 'abc')))).toBe(true);
+    }
+  });
+  it('sees what is not whole framing, and leaves other messages alone', () => {
+    for (const body of ['abc', '3\r\nabc\r\n', '3\r\nabcd\r\n0\r\n\r\n', '0\r\n\r\nGET /', '0\r\n', 'ffffffff\r\nabc', '-1\r\n\r\n']) expect(chunksMissing(L(m('Transfer-Encoding: chunked', body)))).toBe(true);
+    for (const r of [m('Content-Length: 1', 'abc'), m('Transfer-Encoding: identity', 'abc'), 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked', '']) {
+      expect(framed(r)).toBe(r);
+      expect(chunksMissing(L(r))).toBe(false);
+    }
+    for (const r of ALL) if (!/transfer-encoding/i.test(str(r))) expect(str(reframe(r))).toBe(str(r));
   });
 });
 

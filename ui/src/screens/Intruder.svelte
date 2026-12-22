@@ -1,14 +1,14 @@
 <script lang="ts">
   import { duration, size, statusClass } from '../lib/format';
-  import { clearMarkers, MARK, parsePositions, setsNeeded, usesOneSet, type Transform } from '../lib/intruder';
-  import type { AttackMode, AttackResult, Scheme } from '../lib/types';
-  import { defaultPort } from '../lib/http';
+  import { clearMarkers, countLines, MARK, parsePositions, setsNeeded, SortedResults, usesOneSet, type ResultKey, type Transform } from '../lib/intruder';
+  import type { AttackMode, Scheme } from '../lib/types';
+  import { CHUNKS_MISSING, chunksMissing, defaultPort, fromEditable } from '../lib/http';
   import CodeEditor from '../components/CodeEditor.svelte';
   import FlowPair from '../components/FlowPair.svelte';
   import Split from '../components/Split.svelte';
   import VirtualList from '../components/VirtualList.svelte';
   import { app, ask, openMenu } from '../state/app.svelte';
-  import { act, intr, loadAttacks, numbers, plannedCount, removeAttack, results, select, setAt, setTargetHost, startAttack } from '../state/intruder.svelte';
+  import { act, intr, limits, loadAttacks, numbers, plannedCount, removeAttack, results, select, setAt, setTargetHost, showPage, startAttack } from '../state/intruder.svelte';
   import { sendToRepeater } from '../state/repeater.svelte';
 
   loadAttacks();
@@ -27,11 +27,12 @@
   let picked = $state<number | null>(null);
 
   const found = $derived(parsePositions(intr.template.text));
+  const unframed = $derived(/transfer-encoding/i.test(intr.template.text) && chunksMissing(fromEditable({ text: clearMarkers(intr.template.text) })));
   const sets = $derived(setsNeeded(intr.mode, found.positions.length));
   const current = $derived(Math.max(0, Math.min(setIndex, sets - 1)));
   const planned = $derived(plannedCount());
   const set = $derived(intr.sets[current] ?? { text: '', transforms: [] });
-  const lines = $derived(set.text ? set.text.replace(/\n$/, '').split('\n').length : 0);
+  const lines = $derived(countLines(set.text));
 
   function edited(text: string) {
     intr.template.text = text;
@@ -62,30 +63,17 @@
   }
 
   // Results
-  type Key = 'n' | 'payloads' | 'status' | 'resp_len' | 'duration_ms';
+  type Key = ResultKey;
   const HEAD: [Key, string][] = [['n', 'n'], ['payloads', 'Payloads'], ['status', 'Status'], ['resp_len', 'Length'], ['duration_ms', 'Time']];
   let sortKey = $state<Key>('n');
   let dir = $state<1 | -1>(1);
-  const sorted = $derived.by(() => {
+  const order = new SortedResults();
+  const table = $derived.by(() => {
     intr.resultsVersion;
-    const value = (r: AttackResult) => (sortKey === 'payloads' ? r.payloads.join(' ') : (r[sortKey] ?? -1));
-    return [...results].sort((a, b) => {
-      const x = value(a);
-      const y = value(b);
-      return x === y ? a.n - b.n : (x < y ? -1 : 1) * dir;
-    });
+    return order.update(results, sortKey, dir, intr.epoch);
   });
-  // The most common length is the normal answer; anything else is worth a look.
-  const usual = $derived.by(() => {
-    const counts = new Map<string, number>();
-    for (const r of sorted) {
-      const k = `${r.status}/${r.resp_len}`;
-      counts.set(k, (counts.get(k) ?? 0) + 1);
-    }
-    let best = '';
-    for (const [k, n] of counts) if (n > (counts.get(best) ?? 0)) best = k;
-    return { status: Number(best.split('/')[0]), len: Number(best.split('/')[1]) };
-  });
+  const sorted = $derived(table.rows);
+  const usual = $derived(table.usual);
   function sortBy(k: Key) {
     dir = sortKey === k ? (-dir as 1 | -1) : k === 'n' || k === 'payloads' ? 1 : -1;
     sortKey = k;
@@ -144,6 +132,7 @@
                 <span class="grow"></span>
                 <span class={found.unmatched ? 'error' : 'dim'}>{found.unmatched ? 'A § has no partner' : `${found.positions.length} position${found.positions.length === 1 ? '' : 's'}`}</span>
               </div>
+              {#if unframed}<div class="bar hint" role="status">{CHUNKS_MISSING}</div>{/if}
               <div class="fill">
                 {#key intr.rev}
                   <CodeEditor bind:this={editor} value={intr.template.text} marks onchange={edited} onsubmit={start} label="Attack template" />
@@ -219,6 +208,13 @@
               <button class="btn" onclick={() => removeAttack(attack.id)}>Delete</button>
             {/if}
           </div>
+          {#if attack && attack.sent > limits.page}
+            <div class="bar">
+              <span class="dim">Results {(intr.page * limits.page + 1).toLocaleString()} to {Math.min(attack.sent, (intr.page + 1) * limits.page).toLocaleString()}. Sorting covers these.</span>
+              <button class="btn" disabled={!intr.page} onclick={() => { picked = null; showPage(intr.page - 1); }}>Previous</button>
+              <button class="btn" disabled={(intr.page + 1) * limits.page >= attack.sent} onclick={() => { picked = null; showPage(intr.page + 1); }}>Next</button>
+            </div>
+          {/if}
           <div class="table col" style="--cols: 54px minmax(120px, 1fr) 58px 80px 70px">
             <div class="thead">
               {#each HEAD as [k, label]}

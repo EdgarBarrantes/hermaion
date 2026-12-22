@@ -8,7 +8,8 @@
     "dev:mock": "VITE_MOCK=1 vite",
     "build": "svelte-check --tsconfig ./tsconfig.json && vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "e2e": "sh e2e/run.sh"
   },
   "devDependencies": {
     "@codemirror/commands": "^6.11.2",
@@ -22,6 +23,7 @@
     "@sveltejs/vite-plugin-svelte": "^7.4.0",
     "@types/node": "^26.6.12",
     "@types/ws": "^8.18.2",
+    "playwright-core": "1.66.1",
     "svelte": "^5.63.0",
     "svelte-check": "^4.8.2",
     "typescript": "^5.9.3",

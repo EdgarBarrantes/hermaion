@@ -12,6 +12,15 @@ export function shellQuote(s: string): string {
 const bytesLiteral = (b: Uint8Array) =>
   Array.from(b, (c) => '\\x' + c.toString(16).padStart(2, '0')).join('');
 
+/** The Host header curl would write itself, or null when the URL cannot be parsed. */
+function urlHost(target: { scheme: string; host: string; port: number }): string | null {
+  try {
+    return new URL(flowUrl({ ...target, path: '/' })).host;
+  } catch {
+    return null;
+  }
+}
+
 export function toCurl(raw: Uint8Array, target: { scheme: string; host: string; port: number }): string {
   const { head, body } = splitMessage(raw);
   const { startLine, headers } = parseHead(decodeText(head).text);
@@ -28,7 +37,7 @@ export function toCurl(raw: Uint8Array, target: { scheme: string; host: string; 
     const n = name.toLowerCase();
     // curl writes these itself.
     if (n === 'content-length' || n.startsWith(':')) continue;
-    if (n === 'host' && value === new URL(flowUrl({ ...target, path: '/' })).host) continue;
+    if (n === 'host' && value === urlHost(target)) continue;
     parts.push('-H', shellQuote(value === '' ? `${name};` : `${name}: ${value}`));
   }
   let prefix = '';

@@ -9,7 +9,7 @@
   import Split from '../components/Split.svelte';
   import VirtualList from '../components/VirtualList.svelte';
   import { app, ask, attempt, copy, openMenu, toast, type MenuItem } from '../state/app.svelte';
-  import { hist, loadAll, loadMore, reload, removeLocal, sortBy, store, view } from '../state/history.svelte';
+  import { hist, limits, loadAll, loadMore, loadNewer, reload, removeLocal, sortBy, store, view } from '../state/history.svelte';
   import { sendToIntruder } from '../state/intruder.svelte';
   import { sendToRepeater } from '../state/repeater.svelte';
 
@@ -26,6 +26,11 @@
   let searchBox: HTMLInputElement;
 
   view.shift = (rows) => list?.shift(rows);
+  /** Near the top, flows that older ones pushed out of memory are fetched again. */
+  function scrolledTo(i: number) {
+    view.anchor = i;
+    if (i < 40) loadNewer();
+  }
 
   const count = $derived((hist.version, store.size));
   const rowAt = (i: number, _v: number) => store.rows[i];
@@ -165,7 +170,8 @@
     {#if filtering}<button class="btn plain" onclick={clearFilters}>Clear filters</button>{/if}
     <span class="grow"></span>
     <span class="dim mono" data-testid="count">{count.toLocaleString()} of {hist.total.toLocaleString()}{hist.marked.size ? `, ${hist.marked.size} marked` : ''}</span>
-    {#if count < hist.total}<button class="btn" title="Sorting only covers loaded rows. This loads the rest." onclick={loadAll} disabled={hist.loading}>Load all</button>{/if}
+    {#if count < hist.total}<button class="btn" title="Sorting only covers loaded rows. This loads the rest, up to {limits.rows.toLocaleString()}: beyond that, scroll to the end for older ones." onclick={loadAll} disabled={hist.loading || count >= limits.rows}>Load all</button>{/if}
+    {#if hist.slid}<button class="btn" title="Newer requests are not in memory. This goes back to them." onclick={reload}>Newest</button>{/if}
     <button class="btn" onclick={() => { stacked = !stacked; localStorage.setItem('hermes.stacked', stacked ? '1' : '0'); }}>{stacked ? 'Side by side' : 'Stack messages'}</button>
     <button class="btn" onclick={clearAll}>Delete all</button>
   </div>
@@ -192,7 +198,7 @@
             </select>
           </div>
           <div class="fill">
-            <VirtualList bind:this={list} {count} version={hist.version} onend={loadMore} onfirst={(i) => (view.anchor = i)} label="HTTP history">
+            <VirtualList bind:this={list} {count} version={hist.version} onend={loadMore} onfirst={scrolledTo} label="HTTP history">
               {#snippet row(i)}
                 {const f = $derived(rowAt(i, hist.version))}
                 {#if f}

@@ -1,14 +1,15 @@
 <script lang="ts">
   import { STEPS } from '../lib/codec';
-  import type { DiffOp } from '../lib/diff';
+  import { diffLabel, type Compared, type DiffOp } from '../lib/diff';
   import type { StepOutput } from '../lib/jobs';
   import { offload } from '../lib/offload';
   import Split from '../components/Split.svelte';
-  import { attempt, copy } from '../state/app.svelte';
+  import { copy } from '../state/app.svelte';
 
   let input = $state('');
   let chain = $state<{ key: number; id: string }[]>([]);
-  let outputs = $state.raw<StepOutput[]>([]);
+  /** Outputs of the last finished run, and what it ran on. */
+  let done = $state.raw<{ of: string; source: string; outputs: StepOutput[] }>({ of: '', source: '', outputs: [] });
   let nextKey = 0;
 
   // Hashing, gzip and comparing run in workers: large input would otherwise stall typing.
@@ -16,14 +17,25 @@
   const comparer = offload();
   $effect(() => () => (decoder.stop(), comparer.stop()));
 
+  const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+  const steps = $derived(chain.map((c) => c.id).join());
+  const outputs = $derived(done.outputs);
+  /** The results shown belong to an earlier input. */
+  const stale = $derived(chain.length > 0 && (done.of !== steps || done.source !== input));
+
   let run = 0;
   $effect(() => {
-    const steps = chain.map((c) => c.id);
+    const of = steps;
     const source = input;
     const mine = ++run;
     const timer = setTimeout(async () => {
-      const out = await attempt(decoder.run({ op: 'chain', source, steps }));
-      if (out && mine === run) outputs = out;
+      let out: StepOutput[];
+      try {
+        out = await decoder.run({ op: 'chain', source, steps: of ? of.split(',') : [] });
+      } catch (e) {
+        out = [{ text: '', bytes: 0, binary: false, error: message(e) }];
+      }
+      if (mine === run) done = { of, source, outputs: out };
     }, 120);
     return () => clearTimeout(timer);
   });
@@ -31,21 +43,25 @@
   let left = $state('');
   let right = $state('');
   let by = $state<'lines' | 'words'>('lines');
-  let diff = $state.raw<DiffOp[]>([]);
-  let diffNote = $state('');
-  let compared = 0;
+  let compared = $state.raw<Compared | null>(null);
+  let comparing = 0;
   $effect(() => {
     const [a, b, mode] = [left, right, by];
-    const mine = ++compared;
+    const mine = ++comparing;
     const timer = setTimeout(async () => {
-      const r = a || b ? await attempt(comparer.run({ op: 'diff', a, b, by: mode })) : { ops: [], note: '' };
-      if (!r || mine !== compared) return;
-      diff = r.ops;
-      diffNote = r.note;
+      let r: { ops: DiffOp[]; note: string };
+      try {
+        r = a || b ? await comparer.run({ op: 'diff', a, b, by: mode }) : { ops: [], note: '' };
+      } catch (e) {
+        r = { ops: [], note: message(e) };
+      }
+      if (mine === comparing) compared = { a, b, by: mode, ...r };
     }, 200);
     return () => clearTimeout(timer);
   });
-  const changes = $derived(diff.filter((d) => d.type !== 'same').length);
+  const label = $derived(diffLabel({ a: left, b: right, by }, compared));
+  const diff = $derived(label === 'Comparing' ? [] : (compared?.ops ?? []));
+  const diffNote = $derived(label === 'Comparing' ? '' : (compared?.note ?? ''));
 </script>
 
 <Split id="decoder" initial={0.55}>
@@ -55,12 +71,12 @@
       <div class="scroll">
         <textarea rows="5" aria-label="Input" placeholder="Paste a token, a parameter or a blob" bind:value={input} spellcheck="false"></textarea>
         {#each chain as c, i (c.key)}
-          <div class="step">
+          <div class={['step', { stale }]}>
             <div class="row">
               <select aria-label="Step {i + 1}" bind:value={c.id}>{#each STEPS as s}<option value={s.id}>{s.label}</option>{/each}</select>
-              <span class="dim mono">{outputs[i] && !outputs[i].error ? `${outputs[i].bytes} bytes${outputs[i].binary ? ', binary shown as hex' : ''}` : ''}</span>
+              <span class="dim mono">{stale ? 'Working' : outputs[i] && !outputs[i].error ? `${outputs[i].bytes} bytes${outputs[i].binary ? ', binary shown as hex' : ''}` : ''}</span>
               <span class="grow"></span>
-              <button class="btn plain" disabled={!outputs[i]?.text} onclick={() => copy(outputs[i].text, 'the result')}>Copy</button>
+              <button class="btn plain" disabled={stale || !outputs[i]?.text} onclick={() => copy(outputs[i].text, 'the result')}>Copy</button>
               <button class="btn plain" onclick={() => chain.splice(i, 1)}>Remove</button>
             </div>
             {#if outputs[i]?.error}<p class="error">{outputs[i].error}</p>
@@ -83,7 +99,7 @@
           <button class={[{ on: by === 'words' }]} onclick={() => (by = 'words')}>By word</button>
         </div>
         <span class="grow"></span>
-        <span class="dim">{diffNote || !(left || right) ? '' : changes ? `${changes} differences` : 'Identical'}</span>
+        <span class="dim" data-testid="compare-label">{label}</span>
       </div>
       <div class="pair">
         <textarea aria-label="First text" placeholder="First text, for example a response you expected" bind:value={left} spellcheck="false"></textarea>
@@ -96,7 +112,7 @@
         {/each}
         {#if diffNote}<p class="hint">{diffNote}</p>{/if}
         {#if diff.length > 5000}<p class="hint">Showing the first 5,000 parts.</p>{/if}
-        {#if !diff.length && !diffNote}<p class="hint">Removed text is marked in rose and struck through, added text in green.</p>{/if}
+        {#if !diff.length && !diffNote && label !== 'Comparing'}<p class="hint">Removed text is marked in rose and struck through, added text in green.</p>{/if}
       </div>
     </div>
   {/snippet}
@@ -108,6 +124,7 @@
   .row { display: flex; gap: 8px; align-items: center; margin-bottom: 4px; }
   .add { flex-wrap: wrap; gap: 4px; }
   .step p { margin: 0; }
+  .step.stale textarea { opacity: 0.5; }
   .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 6px; height: 34%; flex: none; }
   .diff { flex: 1; overflow: auto; padding: 6px 8px; border-top: 1px solid var(--line); white-space: pre-wrap; word-break: break-all; }
   .diff .add { background: var(--hl-green); }

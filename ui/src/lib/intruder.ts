@@ -1,6 +1,6 @@
-import { utf8 } from './bytes';
+import { bytesToB64, utf8 } from './bytes';
 import { fromEditable, type EditableMessage } from './http';
-import type { AttackMode } from './types';
+import type { AttackMode, AttackResult } from './types';
 
 export const MARK = '§';
 
@@ -28,20 +28,23 @@ export function setsNeeded(mode: AttackMode, positions: number): number {
 }
 
 /** Number of requests an attack will send; 0 when it cannot start. */
-export function requestCount(mode: AttackMode, positions: number, sets: string[][]): number {
+export const requestCount = (mode: AttackMode, positions: number, sets: string[][]): number => requestCountOf(mode, positions, sets.map((s) => s.length));
+
+/** The same from the number of payloads in each set. */
+export function requestCountOf(mode: AttackMode, positions: number, sizes: number[]): number {
   if (positions === 0) return 0;
   const need = setsNeeded(mode, positions);
-  const used = sets.slice(0, need);
-  if (used.length < need || used.some((s) => s.length === 0)) return 0;
+  const used = sizes.slice(0, need);
+  if (used.length < need || used.some((n) => n === 0)) return 0;
   switch (mode) {
     case 'sniper':
-      return positions * used[0].length;
+      return positions * used[0];
     case 'battering_ram':
-      return used[0].length;
+      return used[0];
     case 'pitchfork':
-      return Math.min(...used.map((s) => s.length));
+      return used.reduce((n, s) => Math.min(n, s));
     case 'cluster_bomb':
-      return used.reduce((n, s) => n * s.length, 1);
+      return used.reduce((n, s) => n * s, 1);
   }
 }
 
@@ -67,7 +70,73 @@ export type Transform = 'url' | 'base64' | 'upper' | 'lower';
 export function transformPayload(p: string, transforms: Transform[]): string {
   return transforms.reduce((v, t) => {
     if (t === 'url') return encodeURIComponent(v).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
-    if (t === 'base64') return btoa(String.fromCharCode(...utf8(v)));
+    if (t === 'base64') return bytesToB64(utf8(v));
     return t === 'upper' ? v.toUpperCase() : v.toLowerCase();
   }, p);
+}
+
+/** The payloads of a list: one per line, a final line break is not one more. */
+export function linesOf(text: string): string[] {
+  const lines = text.split('\n').map((l) => l.replace(/\r$/, ''));
+  if (lines.at(-1) === '') lines.pop();
+  return lines;
+}
+
+/** How many `linesOf` would give, without building them. */
+export function countLines(text: string): number {
+  let n = 0;
+  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) n++;
+  return text && !text.endsWith('\n') ? n + 1 : n;
+}
+
+export type ResultKey = 'n' | 'payloads' | 'status' | 'resp_len' | 'duration_ms';
+export type Usual = { status: number; len: number };
+
+/**
+ * The results in table order, extended as they arrive: sorting everything again for each
+ * batch would keep the page busy for a whole attack. `epoch` changes when the list is not
+ * an extension of the last one.
+ */
+export class SortedResults {
+  private rows: AttackResult[] = [];
+  private taken = 0;
+  private of = '';
+  private counts = new Map<string, number>();
+  private best = '';
+
+  update(results: AttackResult[], key: ResultKey, dir: 1 | -1, epoch: number): { rows: AttackResult[]; usual: Usual } {
+    const of = `${key} ${dir} ${epoch}`;
+    if (of !== this.of || results.length < this.taken) {
+      this.of = of;
+      this.rows = [];
+      this.taken = 0;
+      this.counts.clear();
+      this.best = '';
+    }
+    if (results.length > this.taken) {
+      const value = (r: AttackResult) => (key === 'payloads' ? r.payloads.join(' ') : (r[key] ?? -1));
+      const compare = (a: AttackResult, b: AttackResult) => {
+        const x = value(a);
+        const y = value(b);
+        return x === y ? a.n - b.n : (x < y ? -1 : 1) * dir;
+      };
+      const fresh = results.slice(this.taken).sort(compare);
+      this.taken = results.length;
+      for (const r of fresh) {
+        const k = `${r.status}/${r.resp_len}`;
+        const n = (this.counts.get(k) ?? 0) + 1;
+        this.counts.set(k, n);
+        // The most common answer is the normal one.
+        if (n > (this.counts.get(this.best) ?? 0)) this.best = k;
+      }
+      const old = this.rows;
+      const rows = new Array<AttackResult>(old.length + fresh.length);
+      for (let i = 0, j = 0, k = 0; k < rows.length; k++) {
+        rows[k] = j >= fresh.length || (i < old.length && compare(old[i], fresh[j]) < 0) ? old[i++] : fresh[j++];
+      }
+      this.rows = rows;
+    }
+    const [status, len] = this.best.split('/').map(Number);
+    return { rows: this.rows, usual: { status, len } };
+  }
 }

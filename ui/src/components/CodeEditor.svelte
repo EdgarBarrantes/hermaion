@@ -11,7 +11,7 @@
   import { EditorState, Prec } from '@codemirror/state';
   import { EditorView, drawSelection, keymap, lineNumbers } from '@codemirror/view';
   import { bodyLanguage, httpLanguage, markers, theme } from './editor';
-  import { bodyStart, endingAt, tooManyMarks, wire } from './wire';
+  import { asGiven, bodyStart, dispatchGuarded, endingAt, isMarked, tooManyMarks, wire } from './wire';
 
   let { value, readonly = false, ends = false, wrap = true, marks = false, bodyOnly = false, onchange, onsubmit, label }: {
     value: string;
@@ -28,7 +28,34 @@
 
   let host: HTMLDivElement;
   let view: EditorView | undefined;
-  let applying = false;
+  /** The text the parent has, or null while it is not told of the last edits yet. */
+  let given: string | null = null;
+  /** `value` when it was last looked at. Another one means that the parent has moved on. */
+  let seen = '';
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  /** Reading out and encoding megabytes for every key would make typing stutter. */
+  const LARGE = 256 * 1024;
+
+  function changed() {
+    given = null;
+    clearTimeout(timer);
+    timer = undefined;
+    if (view!.state.doc.length <= LARGE) tell();
+    else timer = setTimeout(tell, 400);
+  }
+  function tell() {
+    clearTimeout(timer);
+    timer = undefined;
+    // Chrome reports the loss of focus while the parent is already replacing this editor. The
+    // text belongs to the message it was typed in, so it must not go to the next one.
+    if (given !== null || !view || value !== seen) return;
+    onchange?.((given = view.state.sliceDoc()));
+    seen = value;
+  }
+  /** Before anything outside the editor can use the text: a button, a shortcut, closing the page. */
+  function tellNow() {
+    if (timer !== undefined) tell();
+  }
   let auto = $state('CRLF');
   let unfinished = $state(false);
   function watch(state: EditorState) {
@@ -39,44 +66,59 @@
   let unmarked = $state(false);
 
   function make(doc: string) {
-    unmarked = tooManyMarks(doc);
+    const mark = !tooManyMarks(doc);
+    unmarked = !mark;
     return EditorState.create({
       doc,
       extensions: [
-        Prec.highest(keymap.of([{ key: 'Mod-Enter', run: () => (onsubmit?.(), !!onsubmit) }])),
+        Prec.highest(keymap.of([{ key: 'Mod-Enter', run: () => (tellNow(), onsubmit?.(), !!onsubmit) }])),
         lineNumbers(),
         drawSelection(),
         history(),
         search({ top: true }),
         keymap.of([...searchKeymap, ...historyKeymap]),
-        wire({ bodyOnly, editable: !readonly, ends: ends || !readonly, marks: !unmarked, choice: () => typing.choice }),
+        wire({ bodyOnly, editable: !readonly, ends: ends || !readonly, marks: mark, choice: () => typing.choice }),
         bodyOnly ? bodyLanguage : httpLanguage,
         theme,
         wrap ? EditorView.lineWrapping : [],
         marks ? markers : [],
-        EditorState.readOnly.of(readonly),
         EditorView.contentAttributes.of({ 'aria-label': label, spellcheck: 'false' }),
         EditorView.updateListener.of((u) => {
           if (!readonly && (u.docChanged || u.selectionSet)) watch(u.state);
-          if (u.docChanged && !applying) onchange?.(u.state.doc.toString());
+          if (u.docChanged) unmarked = !isMarked(u.state);
+          if (u.docChanged && !u.transactions.some((tr) => tr.annotation(asGiven))) changed();
         }),
       ],
     });
   }
 
   $effect(() => {
-    view = new EditorView({ state: make(untrack(() => value)), parent: host });
+    given = seen = untrack(() => value);
+    view = new EditorView({ state: make(given), parent: host, dispatchTransactions: dispatchGuarded });
     if (!readonly) watch(view.state);
-    return () => view?.destroy();
+    // Capturing, so it runs before the listener that saves the tabs.
+    addEventListener('pagehide', tellNow, true);
+    return () => {
+      removeEventListener('pagehide', tellNow, true);
+      // By now the parent may be showing another message, so late text would land in that one.
+      clearTimeout(timer);
+      timer = undefined;
+      view?.destroy();
+      view = undefined;
+    };
   });
   $effect(() => {
-    const next = value;
-    if (!view || view.state.doc.toString() === next) return;
-    applying = true;
+    const next = (seen = value);
+    if (!view || next === given) return;
+    // What the parent sets now wins over edits it has not heard of. Undo brings them back.
+    clearTimeout(timer);
+    timer = undefined;
+    given = next;
+    const old = view.state.sliceDoc();
+    if (old === next) return;
     // A read-only view starts fresh so syntax state and scroll match the new message.
     if (readonly) view.setState(make(next));
-    else view.dispatch({ changes: difference(view.state.doc.toString(), next) });
-    applying = false;
+    else view.dispatch({ changes: difference(old, next), annotations: asGiven.of(true) });
   });
 
   /** The changed middle only, so the cursor and undo survive a patched header. */
@@ -102,9 +144,12 @@
   }
 </script>
 
+<svelte:window onblur={tellNow} />
+
 <div class="editor">
   {#if unmarked}<div class="ends">Too many control characters to mark each one, so none are marked. The bytes are unchanged.</div>{/if}
-  <div class="text" bind:this={host}></div>
+  <!-- svelte-ignore a11y_no_static_element_interactions: the editor inside is the control -->
+  <div class="text" bind:this={host} onfocusout={tellNow} onkeydown={(e) => !e.defaultPrevented && (e.ctrlKey || e.altKey || e.metaKey) && tellNow()}></div>
   {#if !readonly}
     <div class="ends">
       <label title="What the Enter key adds. Auto: CRLF in the head, and in the body the ending it already uses. Pasted text that has only LF line breaks gets the same ending.">Enter adds

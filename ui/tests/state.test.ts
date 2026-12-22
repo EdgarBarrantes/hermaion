@@ -213,6 +213,18 @@ describe('After a reconnect the open flow and its WebSocket frames are not reloa
   });
 });
 
+describe('requests to the backend', () => {
+  it('all carry X-Hermes, reads too', async () => {
+    const calls: RequestInit[] = [];
+    vi.stubGlobal('fetch', async (_: string, init: RequestInit) => (calls.push(init), new Response('{}')));
+    await api.scope();
+    await api.flow(1);
+    await api.setIntercept({ enabled: true });
+    vi.unstubAllGlobals();
+    expect(calls.map((c) => [c.method, new Headers(c.headers).get('x-hermes')])).toEqual([['GET', '1'], ['GET', '1'], ['PUT', '1']]);
+  });
+});
+
 describe('Small ones: repeater', () => {
   it('the save on page close outlives the page', async () => {
     const { rep, save } = await import('../src/state/repeater.svelte');

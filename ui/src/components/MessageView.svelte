@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { decodeText, isBinary } from '../lib/bytes';
+  import { decodeWire, isBinary } from '../lib/bytes';
   import { size } from '../lib/format';
   import { headerValue, messageBytes, parseHead } from '../lib/http';
   import { offload } from '../lib/offload';
-  import { decodePrefix, formatBody, VIEW_MAX } from '../lib/pretty';
+  import { formatBody, VIEW_MAX } from '../lib/pretty';
   import type { Message } from '../lib/types';
   import CodeEditor from './CodeEditor.svelte';
   import HexView from './HexView.svelte';
@@ -17,6 +17,8 @@
   } = $props();
 
   const LIMIT = 256 * 1024;
+  /** Larger bodies are formatted off the page's thread: some take hundreds of milliseconds. */
+  const FORMAT_INLINE = 64 * 1024;
   const HEADER_ROWS = 1000;
   type Tab = 'pretty' | 'raw' | 'hex' | 'headers';
   let tab = $state<Tab>((localStorage.getItem('hermes.tab.' + 'view') as Tab) || 'pretty');
@@ -39,11 +41,12 @@
     if (!shown) return null;
     const { raw, head, body } = messageBytes(shown);
     // Head lines end at the first blank one, so only the tail can hold several newlines.
-    const headText = decodeText(head).text.replace(/\r\n/g, '\n');
+    const rawHead = decodeWire(head);
+    const headText = rawHead.replace(/\r\n/g, '\n');
     let end = headText.length;
     while (headText[end - 1] === '\n') end--;
     const parsed = parseHead(head);
-    return { raw, head, body, rawHead: decodeText(head).text, headText: headText.slice(0, end), parsed, binary: isBinary(body), type: headerValue(parsed.headers, 'content-type') ?? '' };
+    return { raw, head, body, rawHead, headText: headText.slice(0, end), parsed, binary: isBinary(body), type: headerValue(parsed.headers, 'content-type') ?? '' };
   });
 
   const effective = $derived<Tab>(parts?.binary && (tab === 'pretty' || tab === 'raw') ? 'hex' : tab);
@@ -53,7 +56,8 @@
   const source = $derived.by(() => {
     if (!parts || (effective !== 'pretty' && effective !== 'raw')) return null;
     const max = clipped ? LIMIT : VIEW_MAX;
-    const s = parts.body.length > max ? decodePrefix(parts.body.subarray(0, max)) : decodeText(parts.body).text;
+    // As in the editors: a byte that is not UTF-8 shows as that byte and is copied as that byte.
+    const s = decodeWire(parts.body.subarray(0, max));
     // Raw keeps every CR and LF. Pretty lays the message out again, so there CRLF is just a break.
     const exact = effective === 'raw';
     return { exact, head: exact ? parts.rawHead : parts.headText, body: exact ? s : s.replace(/\r\n/g, '\n'), type: parts.type, format: !exact && !clipped };
@@ -65,7 +69,7 @@
   let later = $state.raw<{ of: object; text: string; note: string } | null>(null);
   $effect(() => {
     const s = source;
-    if (!s?.format || s.body.length <= LIMIT) return;
+    if (!s?.format || s.body.length <= FORMAT_INLINE) return;
     formatter.run({ op: 'format', text: s.body, type: s.type }).then(
       (r) => (later = { of: s, ...r }),
       (e: Error) => (later = { of: s, text: s.body, note: e.message }),
@@ -75,7 +79,7 @@
     const s = source;
     if (!s) return null;
     if (!s.format) return { text: s.body, note: '' };
-    if (s.body.length <= LIMIT) return formatBody(s.body, s.type);
+    if (s.body.length <= FORMAT_INLINE) return formatBody(s.body, s.type);
     return later?.of === s ? later : { text: s.body, note: 'Formatting.' };
   });
   // Long lines are wrapped by the editor, so these are the lines as received.

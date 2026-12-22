@@ -18,7 +18,7 @@ T=$(mktemp -d)                                   # your own data dir, never ~/.l
 node lab/server.mjs > $T/lab.json 2>/dev/null &  LAB_PID=$!
 # first line of $T/lab.json: {"http": N, "https": N}
 ./target/release/hermes --data-dir $T/data --proxy-addr 127.0.0.1:<free> --app-addr 127.0.0.1:<free> &  HERMES_PID=$!
-curl -s http://127.0.0.1:<app>/api/status
+curl -s -H 'X-Hermes: 1' http://127.0.0.1:<app>/api/status
 ```
 
 If `target/release/hermes` is missing or older than the source, say so and stop: do not build

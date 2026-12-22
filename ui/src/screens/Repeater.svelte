@@ -2,7 +2,7 @@
   import { api } from '../lib/api';
   import { b64ToBytes, bytesToB64 } from '../lib/bytes';
   import { duration, size, statusClass } from '../lib/format';
-  import { authority, defaultPort, fromEditable, headerValue, parseHead, setHeader, setHttpVersion, splitMessage, toEditable, type EditableMessage } from '../lib/http';
+  import { authority, CHUNKS_MISSING, chunksMissing, defaultPort, fromEditable, headerValue, parseHead, setHeader, setHttpVersion, splitMessage, toEditable, type EditableMessage } from '../lib/http';
   import { restoreSend } from '../lib/resend';
   import type { FlowDetail, RepeaterTab, Scheme } from '../lib/types';
   import CodeEditor from '../components/CodeEditor.svelte';
@@ -77,7 +77,11 @@
   function syncHost() {
     if (tab) patch((raw) => setHeader(raw, 'host', authority(tab.target)));
   }
-  const hostHeader = $derived(tab ? headerValue(parseHead(splitMessage(b64ToBytes(tab.raw_b64)).head).headers, 'host') : null);
+  // Only the start is decoded: this runs on every key, and a body can be megabytes.
+  const HEAD_PEEK = 4 * 21_846;
+  const hostHeader = $derived(tab ? headerValue(parseHead(splitMessage(b64ToBytes(tab.raw_b64.slice(0, HEAD_PEEK))).head).headers, 'host') : null);
+  // The start alone rules out nearly every message.
+  const unframed = $derived(!!tab && chunksMissing(b64ToBytes(tab.raw_b64.slice(0, HEAD_PEEK))) && chunksMissing(b64ToBytes(tab.raw_b64)));
   const mismatch = $derived(!!tab && hostHeader !== null && hostHeader !== authority(tab.target) && hostHeader !== `${tab.target.host}:${tab.target.port}`);
 
   async function rename(t: RepeaterTab) {
@@ -87,7 +91,7 @@
       save();
     }
   }
-  const duplicate = (t: RepeaterTab) => newTab({ name: `${t.name} copy`.slice(0, 40), target: { ...t.target }, raw_b64: t.raw_b64, history: [...t.history] }, tabUi(t).http2);
+  const duplicate = (t: RepeaterTab) => newTab({ name: `${t.name} copy`.slice(0, 40), target: { ...t.target }, raw_b64: t.raw_b64, history: [...t.history], update_length: tabUi(t).updateLength }, tabUi(t).http2);
 
   function tabMenu(e: MouseEvent, t: RepeaterTab) {
     rep.active = t.id;
@@ -160,6 +164,7 @@
               <span class="grow hint">Edit anything. Hermes sends the bytes as written.</span>
               <button class="btn plain" onclick={() => tab.history[ui.at] && sendToIntruder(tab.history[ui.at])} disabled={ui.at < 0} title="Send the last sent request to Intruder">To Intruder</button>
             </div>
+            {#if unframed}<div class="bar hint" role="status">{CHUNKS_MISSING}</div>{/if}
             <div class="fill">
               {#key tab.id}
                 <CodeEditor value={editorText} onchange={edited} onsubmit={() => send(tab)} label="Request editor" />

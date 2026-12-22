@@ -106,6 +106,25 @@ export class FlowStore {
     return above;
   }
 
+  /** Drops the flows with the lowest or highest ids. Returns how many were above `anchor`. */
+  trim(max: number, end: 'oldest' | 'newest', anchor = 0): number {
+    if (this.rows.length <= max) return 0;
+    const ids = Float64Array.from(this.rows, (f) => f.id).sort();
+    const cut = end === 'oldest' ? ids[ids.length - max] : ids[max - 1];
+    let above = 0;
+    this.rows = this.rows.filter((f, i) => {
+      const keep = end === 'oldest' ? f.id >= cut : f.id <= cut;
+      if (!keep) {
+        this.byId.delete(f.id);
+        if (i < anchor) above++;
+      }
+      return keep;
+    });
+    this.minId = end === 'oldest' ? cut : ids[0];
+    this.maxId = end === 'newest' ? cut : ids[ids.length - 1];
+    return above;
+  }
+
   remove(ids: number[]) {
     const gone = new Set(ids);
     this.rows = this.rows.filter((f) => !gone.has(f.id));

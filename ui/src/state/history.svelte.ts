@@ -4,13 +4,22 @@ import { FlowStore, flowMatches, type SortKey } from '../lib/flowstore';
 import type { Flow, FlowQuery, ServerEvent } from '../lib/types';
 import { app, attempt, listen } from './app.svelte';
 
-const PAGE = 1000;
+/**
+ * Bounds. `page` is one request. At most `rows` flows (plus `slack` before the next trim)
+ * are held: the ids in memory are one unbroken window, and what falls out of it is loaded
+ * again when it is scrolled to.
+ */
+export const limits = { page: 1000, rows: 100_000, slack: 2000 };
+/** Flow ids waiting to be looked up, or seen during one request, before a reload is simpler. */
+const PENDING_MAX = 10_000;
 export const store = new FlowStore();
 
 export const hist = $state({
   version: 0,
   total: 0,
   loading: false,
+  /** Newer flows than the ones held fell out of memory. */
+  slid: false,
   selected: null as number | null,
   /** Bumped when the selected flow changes on the server. */
   selectedRev: 0,
@@ -25,62 +34,155 @@ export const view = { anchor: 0, shift: (_rows: number) => {} };
 
 let generation = 0;
 let abort: AbortController | null = null;
-/**
- * Flow events seen while a page is on its way. The reply may be older than they are, so
- * they are applied again on top of it.
- */
-let during: Map<number, Flow> | null = null;
+/** Every matching flow with floor <= id <= ceil is held. 0 and Infinity: nothing is missing. */
+let floor = 0;
+let ceil = Infinity;
+/** The highest flow id heard of. */
+let newest = 0;
 /** The list was asked for before the events socket was open, so events could slip past. */
 let blind = false;
 
+/**
+ * Flow events seen while a request is on its way. The reply may be older than they are, so
+ * they are applied again on top of it.
+ */
+type Watch = { seen: Map<number, Flow>; lost: boolean };
+const watchers = new Set<Watch>();
+function watch(): Watch {
+  const w = { seen: new Map<number, Flow>(), lost: false };
+  watchers.add(w);
+  return w;
+}
+
+const params = () => ({ ...$state.snapshot(hist.query), limit: limits.page });
+const filtering = () => Object.values(hist.query).some(Boolean);
+const backoff = (failures: number) => Math.min(700 * 2 ** failures, 10_000);
+
+function setCeil(id: number) {
+  ceil = id;
+  hist.slid = id !== Infinity;
+}
+
+/** Puts a reply's events back on top of it. Its total is older than they are: count again. */
+function replay(w: Watch) {
+  if (w.lost) return void reload();
+  if (!w.seen.size) return;
+  applyFlows(w.seen);
+  recount();
+}
+
+/** Keeps the table under its bound by letting go of the far end from where it is growing. */
+function trim(end: 'oldest' | 'newest') {
+  if (store.size <= limits.rows + limits.slack) return;
+  view.shift(-store.trim(limits.rows, end, view.anchor));
+  if (end === 'oldest') floor = store.minId;
+  else setCeil(store.maxId);
+  hist.version++;
+}
+
+let retry: ReturnType<typeof setTimeout> | undefined;
+let failures = 0;
 export async function reload() {
   const gen = ++generation;
   abort?.abort();
   abort = new AbortController();
+  clearTimeout(retry);
   hist.loading = true;
   missing.clear();
+  watchers.clear();
   blind = app.connection !== 'open';
   // What came before this request is in its reply.
-  during = new Map();
+  const w = watch();
   try {
-    const res = await api.flows({ ...$state.snapshot(hist.query), limit: PAGE }, abort.signal);
+    const res = await api.flows(params(), abort.signal);
     if (gen !== generation) return;
+    failures = 0;
     store.clear();
     store.upsert(res.flows);
     hist.total = res.total;
     hist.version++;
-    applyFlows(during!);
+    floor = res.flows.length && res.flows.length < res.total ? res.flows[res.flows.length - 1].id : 0;
+    setCeil(Infinity);
+    newest = Math.max(newest, store.maxId);
+    hist.loading = false;
+    replay(w);
   } catch (e) {
-    if (gen === generation) attempt(Promise.reject(e));
+    if (gen !== generation) return;
+    hist.loading = false;
+    // The list would stay as it is (empty after a deletion), so it is asked for again.
+    if (!failures) attempt(Promise.reject(e));
+    retry = setTimeout(reload, backoff(failures++));
   } finally {
-    if (gen === generation) {
-      hist.loading = false;
-      during = null;
-    }
+    watchers.delete(w);
   }
 }
 
+/** The next older page. False when there is none. */
 export async function loadMore(): Promise<boolean> {
-  if (hist.loading || store.size === 0 || store.size >= hist.total) return false;
+  if (hist.loading || !floor) return false;
   const gen = generation;
   hist.loading = true;
-  during = new Map();
-  const res = await attempt(api.flows({ ...$state.snapshot(hist.query), limit: PAGE, before_id: store.minId }, abort?.signal));
+  const w = watch();
+  const res = await attempt(api.flows({ ...params(), before_id: floor }, abort?.signal));
+  watchers.delete(w);
   if (gen !== generation) return false;
   hist.loading = false;
-  const seen: Map<number, Flow> = during!;
-  during = null;
   if (!res) return false;
-  if (res.flows.length === 0) hist.total = store.size;
+  floor = res.flows.length < limits.page ? 0 : res.flows[res.flows.length - 1].id;
+  hist.total = res.total;
   view.shift(store.upsert(res.flows, view.anchor));
-  // Only the rows of this page: the others were applied as they arrived.
-  applyFlows(new Map(res.flows.flatMap((f) => (seen.has(f.id) ? [[f.id, seen.get(f.id)!] as const] : []))));
+  trim('newest');
   hist.version++;
+  replay(w);
   return res.flows.length > 0;
 }
 
+/** The next newer flows, after older ones pushed them out of memory. */
+export async function loadNewer(): Promise<boolean> {
+  if (hist.loading || ceil === Infinity) return false;
+  const gen = generation;
+  hist.loading = true;
+  const w = watch();
+  let from = ceil;
+  let span = limits.page;
+  let rows: Flow[] = [];
+  let total = hist.total;
+  try {
+    // A span of ids no wider than a page cannot be cut short. Empty spans are stepped over.
+    for (;;) {
+      const res = await api.flows({ ...params(), after_id: from, before_id: from + span + 1 }, abort?.signal);
+      if (gen !== generation) return false;
+      total = res.total;
+      if (res.flows.length >= limits.page && span > limits.page) span = Math.max(limits.page, Math.floor(span / 2));
+      else if (res.flows.length || from + span >= newest) {
+        rows = res.flows;
+        break;
+      } else {
+        from += span;
+        span *= 2;
+      }
+    }
+  } catch (e) {
+    if (gen === generation) {
+      hist.loading = false;
+      attempt(Promise.reject(e));
+    }
+    return false;
+  } finally {
+    watchers.delete(w);
+  }
+  hist.loading = false;
+  setCeil(from + span >= newest ? Infinity : from + span);
+  hist.total = total;
+  view.shift(store.upsert(rows, view.anchor));
+  trim('oldest');
+  hist.version++;
+  replay(w);
+  return rows.length > 0;
+}
+
 export async function loadAll() {
-  while (await loadMore());
+  while (store.size < limits.rows && (await loadMore()));
 }
 
 export function sortBy(key: SortKey) {
@@ -94,20 +196,67 @@ export function sortBy(key: SortKey) {
 // With a text search only the server knows whether a new flow matches.
 const missing = new Set<number>();
 let missingTimer: ReturnType<typeof setTimeout> | undefined;
+let missingFailures = 0;
 function fetchMissing() {
-  missingTimer ??= setTimeout(async () => {
-    missingTimer = undefined;
-    if (!missing.size) return;
+  missingTimer ??= setTimeout(lookUp, backoff(missingFailures));
+}
+
+async function lookUp() {
+  missingTimer = undefined;
+  const ids = [...missing].filter((id) => id >= floor && id <= ceil);
+  missing.clear();
+  if (!ids.length) return;
+  const gen = generation;
+  const w = watch();
+  const after_id = ids.reduce((a, b) => Math.min(a, b)) - 1;
+  let before_id = ids.reduce((a, b) => Math.max(a, b)) + 1;
+  const rows: Flow[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const res = await api.flows({ ...params(), after_id, before_id });
+      if (gen !== generation) return;
+      total = res.total;
+      for (const f of res.flows) rows.push(f);
+      if (res.flows.length < limits.page) break;
+      before_id = res.flows[res.flows.length - 1].id;
+    }
+  } catch (e) {
+    if (gen !== generation) return;
+    // Still unknown, so still wanted.
+    for (const id of ids) missing.add(id);
+    if (!missingFailures++) attempt(Promise.reject(e));
+    fetchMissing();
+    return;
+  } finally {
+    watchers.delete(w);
+  }
+  missingFailures = 0;
+  hist.total = total;
+  view.shift(store.upsert(rows.filter((f) => f.id >= floor && f.id <= ceil), view.anchor));
+  trim('oldest');
+  hist.version++;
+  replay(w);
+}
+
+// The total is kept by hand between replies. Where that cannot be exact, the server is asked.
+let countTimer: ReturnType<typeof setTimeout> | undefined;
+let countSeq = 0;
+let countFailures = 0;
+function recount() {
+  countTimer ??= setTimeout(async () => {
+    countTimer = undefined;
     const gen = generation;
-    const after = Math.min(...missing) - 1;
-    missing.clear();
-    const res = await attempt(api.flows({ ...$state.snapshot(hist.query), limit: PAGE, after_id: after }));
-    if (!res || gen !== generation) return;
-    const fresh = res.flows.filter((f) => !store.get(f.id)).length;
-    hist.total += fresh;
-    view.shift(store.upsert(res.flows, view.anchor));
-    hist.version++;
-  }, 700);
+    const seq = ++countSeq;
+    try {
+      const res = await api.flows({ ...params(), limit: 1 });
+      countFailures = 0;
+      if (gen === generation && seq === countSeq) hist.total = res.total;
+    } catch {
+      countFailures++;
+      recount();
+    }
+  }, backoff(countFailures));
 }
 
 function onEvents(batch: ServerEvent[]) {
@@ -119,6 +268,8 @@ function onEvents(batch: ServerEvent[]) {
       latest.clear();
       store.clear();
       missing.clear();
+      floor = 0;
+      setCeil(Infinity);
       hist.total = 0;
       hist.selected = null;
       hist.marked = new Set();
@@ -128,34 +279,50 @@ function onEvents(batch: ServerEvent[]) {
     else if (e.type === 'scope.changed') again = true;
   }
   if (again) reload();
-  if (during) for (const [id, f] of latest) during.set(id, f);
+  for (const w of watchers) {
+    for (const [id, f] of latest) {
+      if (w.seen.size < PENDING_MAX || w.seen.has(id)) w.seen.set(id, f);
+      else w.lost = true;
+    }
+  }
   applyFlows(latest);
 }
 
 function applyFlows(latest: Map<number, Flow>) {
   const upsert: Flow[] = [];
   const drop: number[] = [];
+  const search = !!hist.query.q;
+  let total = hist.total;
+  // A reply's total may already include a flow whose event is still on its way, so any
+  // change made here by hand is checked with the server afterwards.
+  let unsure = false;
   for (const f of latest.values()) {
     if (f.id === hist.selected) hist.selectedRev++;
-    const known = !!store.get(f.id);
-    if (hist.query.q) {
-      if (known) upsert.push(f);
-      else missing.add(f.id);
-    } else if (flowMatches(f, hist.query)) {
-      // Older flows outside the loaded pages arrive with their page.
-      if (known) upsert.push(f);
-      else if (store.size < hist.total ? f.id > store.minId : true) {
-        upsert.push(f);
-        hist.total++;
+    newest = Math.max(newest, f.id);
+    if (store.get(f.id)) {
+      if (search || flowMatches(f, hist.query)) upsert.push(f);
+      else {
+        drop.push(f.id);
+        total--;
+        unsure = true;
       }
-    } else if (known) {
-      drop.push(f.id);
-      hist.total--;
+    } else if (f.id < floor || f.id > ceil) {
+      // Not held: it arrives with its page. Whether the total has it cannot be told.
+      if (filtering() || f.id > ceil) unsure = true;
+    } else if (search) missing.add(f.id);
+    else if (flowMatches(f, hist.query)) {
+      upsert.push(f);
+      total++;
+      unsure = true;
     }
   }
+  hist.total = total;
+  if (unsure) recount();
+  if (missing.size > PENDING_MAX) return void reload();
   if (missing.size) fetchMissing();
   if (upsert.length) view.shift(store.upsert(upsert, view.anchor));
   if (drop.length) store.remove(drop);
+  if (ceil === Infinity) trim('oldest');
   if (upsert.length || drop.length) hist.version++;
 }
 

@@ -40,6 +40,7 @@
   </div>
   <div class="body">
     <p class="hint">Scope is what you are allowed to test. It filters what you see, and tools driven over MCP refuse anything outside it.</p>
+    <p class="hint">Host: a name, a glob (<code>*.lab.local</code>, or <code>*</code> for every host) or <code>/regex/</code>, always compared with the whole host. No port means every port. A path covers that folder and what is below it: <code>/app</code> covers <code>/app/x</code>, not <code>/application</code>. Excludes win, and also catch other spellings of the path, such as <code>//Admin</code> or <code>/%61dmin</code>.</p>
     {#each [['include', 'Include'], ['exclude', 'Exclude']] as const as [kind, label]}
       <section>
         <h3>{label}</h3>

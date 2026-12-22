@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api } from '../lib/api';
+  import { settingsBody } from '../lib/settings';
   import type { ReplaceRule, Settings } from '../lib/types';
   import { app, attempt, copy, listen, loadStatus, toast, toggleTheme } from '../state/app.svelte';
 
@@ -38,14 +39,17 @@
     if (app.screen === 'settings') loadStatus();
   });
 
+  const TIMEOUTS = [
+    ['client_idle_timeout_s', 'Idle client', 'A kept-alive client that sends no next request.'],
+    ['head_timeout_s', 'Request head', 'A request head once begun, and the TLS handshake.'],
+    ['connect_timeout_s', 'Connect', 'Connecting to the server.'],
+    ['response_timeout_s', 'Response head', 'Waiting for the server to start its answer. Raise it for long-poll servers.'],
+    ['body_idle_timeout_s', 'Stalled body', 'A body that stops moving. Raise it or set 0 for quiet event streams.'],
+  ] as const;
+
   async function saveSettings() {
     if (!settings) return;
-    const body = {
-      ...$state.snapshot(settings),
-      upstream_proxy: settings.upstream_proxy?.trim() || null,
-      intercept_skip_mime: skip.split(',').map((s) => s.trim()).filter(Boolean),
-    };
-    const s = await attempt(api.setSettings(body));
+    const s = await attempt(api.setSettings(settingsBody($state.snapshot(settings), skip)));
     if (s) {
       settings = s;
       settingsDirty = false;
@@ -119,10 +123,18 @@
         <input id="up" type="text" class="mono" placeholder="none" bind:value={settings.upstream_proxy} />
         <label for="max">Largest stored body, MB</label>
         <input id="max" type="number" min="1" bind:value={settings.max_body_mb} />
+        <label for="conns">Proxy connections</label>
+        <span><input id="conns" type="number" min="1" max="65536" bind:value={settings.max_proxy_connections} /> <span class="hint">Most connections the proxy accepts at once. Beyond it, new ones get a 503.</span></span>
         <label for="skip">Never hold these types</label>
         <input id="skip" type="text" class="mono" placeholder="image, css, js" bind:value={skip} />
         <label for="tls">Verify server certificates</label>
         <span><input id="tls" type="checkbox" bind:checked={settings.verify_upstream_tls} /> <span class="hint">Off by default because labs use self-signed certificates.</span></span>
+        <h3>Timeouts</h3>
+        <p class="hint span">In seconds, 0 for no limit. Each limits how long nothing happens, not how long a transfer takes.</p>
+        {#each TIMEOUTS as [key, label, hint] (key)}
+          <label for={key}>{label}</label>
+          <span><input id={key} class="small" type="number" min="0" bind:value={settings[key]} /> <span class="hint">{hint}</span></span>
+        {/each}
       </div>
       <div class="row"><button class="btn primary" disabled={!settingsDirty} onclick={saveSettings}>Save settings</button></div>
     {/if}
@@ -171,4 +183,7 @@
   code { font: 12px var(--mono); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 5px 8px; user-select: all; word-break: break-all; }
   .break { word-break: break-all; }
   .form { display: grid; grid-template-columns: 170px 1fr; gap: 6px 10px; align-items: center; }
+  .form h3 { grid-column: 1 / -1; font-size: 13px; margin: 8px 0 0; }
+  .span { grid-column: 1 / -1; margin: 0; }
+  .small { width: 80px; }
 </style>

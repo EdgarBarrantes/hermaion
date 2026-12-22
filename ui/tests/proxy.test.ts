@@ -8,10 +8,10 @@ import WebSocket, { WebSocketServer } from 'ws';
 const seen: (string | undefined)[] = [];
 let origin = '';
 let backendPort = 0;
-// Like the real backend: only its own Origin, when one is sent.
+// Like the real backend: only its own Origin, when one is sent, and X-Hermes on every REST request.
 const own = (req: IncomingMessage) => (seen.push(req.headers.origin), req.headers.origin === undefined || req.headers.origin === `http://127.0.0.1:${backendPort}`);
 const backend = createHttp((req, res) => {
-  res.statusCode = own(req) ? 200 : 403;
+  res.statusCode = own(req) && req.headers['x-hermes'] === '1' ? 200 : 403;
   res.end('{}');
 });
 const wss = new WebSocketServer({ noServer: true });
@@ -63,7 +63,8 @@ describe('dev proxy', () => {
     const status = async (headers: Record<string, string>, method = 'GET') => (await fetch(origin + '/api/status', { method, headers })).status;
     expect(await status({ origin: 'http://evil.example' })).toBe(403);
     expect(await status({ origin: 'http://evil.example' }, 'POST')).toBe(403);
-    expect(await status({ origin }, 'POST')).toBe(200);
-    expect(await status({})).toBe(200);
+    expect(await status({ origin, 'x-hermes': '1' }, 'POST')).toBe(200);
+    expect(await status({ 'x-hermes': '1' })).toBe(200);
+    expect(await status({})).toBe(403);
   });
 });

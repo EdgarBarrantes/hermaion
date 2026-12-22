@@ -67,3 +67,14 @@ export const DIFF_MAX = 2 * 1024 * 1024;
 
 export const diffLines = (a: string, b: string) => diffTokens(a.split('\n'), b.split('\n'));
 export const diffWords = (a: string, b: string) => diffTokens(a.split(/(\s+|[^\w\s])/).filter(Boolean), b.split(/(\s+|[^\w\s])/).filter(Boolean));
+
+export type Compared = { a: string; b: string; by: 'lines' | 'words'; ops: DiffOp[]; note: string };
+
+/** What the Comparer says about these texts. `done` is the last finished comparison. */
+export function diffLabel(now: Pick<Compared, 'a' | 'b' | 'by'>, done: Compared | null): string {
+  if (!now.a && !now.b) return '';
+  if (!done || done.a !== now.a || done.b !== now.b || done.by !== now.by) return 'Comparing';
+  if (done.note) return '';
+  const changes = done.ops.filter((d) => d.type !== 'same').length;
+  return changes ? `${changes} differences` : 'Identical';
+}

@@ -1,28 +1,167 @@
 // CodeMirror side of the editing model in lib/http.ts: the document is the message, one
 // character per CR and LF, so what is on screen is what is sent.
-import { copyLineDown, copyLineUp, defaultKeymap, deleteLine, insertBlankLine, insertNewlineAndIndent, moveLineDown, moveLineUp } from '@codemirror/commands';
-import { EditorSelection, EditorState, RangeSet, RangeSetBuilder, RangeValue, StateField, type Extension, type Text } from '@codemirror/state';
-import { Decoration, EditorView, ViewPlugin, WidgetType, highlightSpecialChars, keymap, type Command, type DecorationSet, type KeyBinding, type ViewUpdate } from '@codemirror/view';
+//
+// The rules every change has to keep are enforced in one place, "The guard" below, whatever
+// key, menu, drag, input method or command it came from:
+// - an edit never takes half of a CRLF, and nothing is ever inserted into one;
+// - no cursor and no end of a selection stands between the CR and the LF of one;
+// - a read-only view does not change.
+// Everything else here only decides what an edit should be, not whether it is safe.
+import {
+  copyLineDown, copyLineUp, defaultKeymap, deleteCharBackward, deleteCharForward, deleteGroupBackward, deleteGroupForward, deleteLine, insertBlankLine,
+  insertNewlineAndIndent, moveLineDown, moveLineUp,
+} from '@codemirror/commands';
+import { getSearchQuery, type SearchQuery } from '@codemirror/search';
+import {
+  Annotation, ChangeSet, Compartment, EditorSelection, EditorState, Prec, RangeSet, RangeSetBuilder, RangeValue, StateEffect, StateField, Transaction,
+  type ChangeSpec, type Extension, type SelectionRange, type Text, type TransactionSpec,
+} from '@codemirror/state';
+import {
+  Decoration, EditorView, ViewPlugin, WidgetType, highlightSpecialChars, keymap, type Command, type DecorationSet, type KeyBinding, type ViewUpdate,
+} from '@codemirror/view';
 
 export type Ending = 'auto' | 'crlf' | 'lf' | 'cr';
 export const ENDINGS = { crlf: '\r\n', lf: '\n', cr: '\r' } as const;
 
+const isBlank = (line: string) => line === '' || line === '\r';
 /** Offset where the body starts, or null while no blank line ends the head. Same rule as headLength. */
-function findBody(doc: Text): number | null {
-  for (let n = 2; n < doc.lines; n++) {
-    const line = doc.line(n);
-    if (line.length === 0 || (line.length === 1 && line.text === '\r')) return line.to + 1;
+function findBody(doc: Text, from = 2, to = doc.lines): number | null {
+  let n = Math.max(2, from);
+  // The last line has no ending, so it cannot be the blank one.
+  const stop = Math.min(to, doc.lines - 1);
+  if (n > stop) return null;
+  for (const line of doc.iterLines(n, stop + 1)) {
+    if (isBlank(line)) return doc.line(n).to + 1;
+    n++;
   }
   return null;
 }
 export const bodyStart = StateField.define<number | null>({
   create: (s) => findBody(s.doc),
-  update: (v, tr) => (tr.docChanged ? findBody(tr.newDoc) : v),
+  update(v, tr) {
+    if (!tr.docChanged) return v;
+    // A large message must not be read again for every key: edits in the body move nothing, and
+    // a blank line that was not there before touches the edit that made it.
+    let first = Infinity;
+    let made: number | null = null;
+    const doc = tr.newDoc;
+    tr.changes.iterChangedRanges((fromA, _toA, fromB, toB) => {
+      first = Math.min(first, fromA);
+      if (v === null) made ??= findBody(doc, doc.lineAt(fromB).number - 1, doc.lineAt(toB).number + 1);
+    });
+    if (v === null) return made;
+    return first >= v ? v : findBody(doc);
+  },
 });
 
 /** True between the CR and the LF of one CRLF, where no cursor should stand. */
 function insideCrlf(doc: Text, pos: number): boolean {
   return pos > 0 && pos < doc.length && doc.sliceString(pos - 1, pos + 1) === '\r\n';
+}
+
+// The guard.
+
+/** Marks a change made by the app itself, such as a patched header, which is applied as given. */
+export const asGiven = Annotation.define<boolean>();
+
+const outside = (doc: Text, pos: number) => (insideCrlf(doc, pos) ? pos - 1 : pos);
+
+/** The selection with no end inside a CRLF, or null when it is right already. */
+function wholeSelection(doc: Text, sel: EditorSelection): EditorSelection | null {
+  if (!sel.ranges.some((r) => insideCrlf(doc, r.head) || insideCrlf(doc, r.anchor))) return null;
+  return EditorSelection.create(sel.ranges.map((r) => EditorSelection.range(outside(doc, r.anchor), outside(doc, r.head))), sel.mainIndex);
+}
+
+/** What has to follow a change so that it took or split no half of a CRLF, in the new document's offsets. */
+function repairs(tr: Transaction): ChangeSet | null {
+  // Replacing in search is the one edit that may name a CR or LF of a pair on purpose.
+  if (!tr.docChanged || tr.annotation(asGiven) || tr.isUserEvent('input.replace')) return null;
+  const old = tr.startState.doc;
+  const fixes: ChangeSpec[] = [];
+  tr.changes.iterChanges((fromA, toA, fromB, toB) => {
+    const [head, tail] = [insideCrlf(old, fromA), insideCrlf(old, toA)];
+    // Between CR and LF at both ends, an insertion among them: the CR left before and the LF
+    // left after are one ending again, and what was inserted goes before it.
+    if (head && tail) {
+      if (fromB < toB) fixes.push({ from: fromB - 1, to: fromB }, { from: toB, insert: '\r' });
+    } else if (head) fixes.push({ from: fromB - 1, to: fromB });
+    else if (tail) fixes.push({ from: toB, to: toB + 1 });
+  });
+  return fixes.length ? ChangeSet.of(fixes, tr.newDoc.length, '\n') : null;
+}
+
+const guard: Extension = [
+  EditorState.changeFilter.of((tr) => !tr.startState.readOnly || !!tr.annotation(asGiven)),
+  EditorState.transactionFilter.of((tr) => {
+    if (!tr.selection && !tr.docChanged) return tr;
+    const step = searchStep(tr);
+    if (step) return step;
+    const changes = repairs(tr);
+    const doc = changes ? changes.apply(tr.newDoc) : tr.newDoc;
+    const sel = changes ? tr.newSelection.map(changes, -1) : tr.newSelection;
+    const whole = wholeSelection(doc, sel);
+    if (!changes && !whole) return tr;
+    return [tr, { changes: changes ?? undefined, selection: whole ?? sel, effects: whole && isSearch(tr) ? found.of(sel.main) : [], sequential: true }];
+  }),
+];
+
+/**
+ * Give this to the view as `dispatchTransactions`. Undo and redo skip every filter. Their
+ * changes only take back edits that passed the guard, but the cursor they restore may now
+ * be inside a CRLF.
+ */
+export function dispatchGuarded(trs: readonly Transaction[], view: EditorView): void {
+  const state = trs.at(-1)?.state;
+  const whole = state && wholeSelection(state.doc, state.selection);
+  view.update(whole ? [...trs, state.update({ selection: whole, annotations: Transaction.addToHistory.of(false) })] : trs);
+}
+
+// Search finds a CR or LF inside a CRLF, but the selection that marks the match cannot end
+// there. The exact match is kept beside it, or Replace and Next would find it again for ever.
+type Match = { from: number; to: number; precise?: boolean; match?: RegExpExecArray };
+const found = StateEffect.define<SelectionRange>();
+const foundMatch = StateField.define<SelectionRange | null>({
+  create: () => null,
+  update: (v, tr) => tr.effects.find((e) => e.is(found))?.value ?? (tr.docChanged || tr.selection ? null : v),
+});
+const isSearch = (tr: Transaction) => tr.isUserEvent('select.search') || (tr.isUserEvent('input.replace') && !tr.isUserEvent('input.replace.all'));
+
+function firstMatch(query: SearchQuery, state: EditorState, from: number): Match | null {
+  const cursor = query.getCursor(state, from) as Iterator<Match>;
+  for (let r = cursor.next(); !r.done; r = cursor.next()) if (r.value.precise !== false) return { ...r.value };
+  return null;
+}
+function replacement(query: SearchQuery, m: Match): string {
+  const text = query.literal ? query.replace : query.replace.replace(/\\([nrt\\])/g, (_, c) => ({ n: '\n', r: '\r', t: '\t' })[c as string] ?? '\\');
+  const groups = m.match;
+  if (!query.regexp || !groups) return text;
+  return text.replace(/\$([$&]|\d+)/g, (all, i: string) => {
+    if (i === '&') return groups[0];
+    if (i === '$') return '$';
+    for (let l = i.length; l > 0; l--) {
+      const n = Number(i.slice(0, l));
+      if (n > 0 && n < groups.length) return (groups[n] ?? '') + i.slice(l);
+    }
+    return all;
+  });
+}
+/** Replace and Next while the current match has an end inside a CRLF. */
+function searchStep(tr: Transaction): TransactionSpec | null {
+  const state = tr.startState;
+  const at = state.field(foundMatch, false);
+  if (!at || tr.docChanged || !isSearch(tr)) return null;
+  const query = getSearchQuery(state);
+  const now = firstMatch(query, state, at.from);
+  if (!now || now.from !== at.from || now.to !== at.to) return null;
+  const replacing = tr.isUserEvent('input.replace');
+  const raw = tr.newSelection.main;
+  if (!replacing && (raw.from !== at.from || raw.to !== at.to)) return null;
+  const changes = state.changes(replacing ? { from: at.from, to: at.to, insert: state.toText(replacement(query, now)) } : []);
+  const next = firstMatch(query, state, at.to) ?? firstMatch(query, state, 0);
+  const left = next && !(replacing && next.from < at.to && next.to > at.from) ? next : null;
+  const sel = left ? EditorSelection.single(left.from, left.to).map(changes) : EditorSelection.single(changes.mapPos(at.to, 1));
+  const whole = wholeSelection(changes.apply(state.doc), sel);
+  return { changes, selection: whole ?? sel, effects: whole && left ? found.of(sel.main) : [], userEvent: replacing ? 'input.replace' : 'select.search', scrollIntoView: true };
 }
 
 /** What Enter types at `pos`. Auto is CRLF in the head and, in the body, what the body already uses. */
@@ -38,10 +177,10 @@ export function endingAt(state: EditorState, pos: number, choice: Ending): Exclu
   return /^(content-type:[ \t]*multipart\/|transfer-encoding:.*chunked)/im.test(state.doc.sliceString(0, body)) ? 'crlf' : 'lf';
 }
 
-/** Pasted text that has any CR is taken as it is. Text with only LF breaks gets the ending Enter would type. */
-export function pasted(text: string, state: EditorState, choice: Ending): string {
+/** Text from outside that has any CR is taken as it is. With only LF breaks it gets the ending Enter would type at `pos`. */
+export function pasted(text: string, state: EditorState, choice: Ending, pos = state.selection.main.from): string {
   if (text.includes('\r')) return text;
-  return text.replaceAll('\n', ENDINGS[endingAt(state, state.selection.main.from, choice)]);
+  return text.replaceAll('\n', ENDINGS[endingAt(state, Math.min(pos, state.doc.length), choice)]);
 }
 
 export function typeEnding(state: EditorState, choice: Ending) {
@@ -51,26 +190,54 @@ export function typeEnding(state: EditorState, choice: Ending) {
   });
 }
 
-// The stock line commands join lines with LF only. That is right while each line keeps its own
-// CR, but wrong next to the last line, which has no ending to give.
-const notLast = (run: Command): Command => (view) => {
-  const { doc, selection } = view.state;
-  return doc.lineAt(selection.main.to).number + 1 >= doc.lines ? true : run(view);
+// The stock line commands give and take the LF alone. These work on whole lines, ending
+// included, and so do nothing where that would need the last line, which has no ending to give.
+const lineBlock = ({ doc, selection: { main } }: EditorState) => {
+  const last = doc.lineAt(main.empty ? main.to : main.to - 1);
+  return { from: doc.lineAt(main.from).from, to: Math.min(doc.length, last.to + 1), ended: last.to < doc.length };
+};
+const moveLine = (up: boolean): Command => (view) => {
+  const { state } = view;
+  if (state.readOnly) return false;
+  const { doc } = state;
+  const block = lineBlock(state);
+  const other = up ? (block.from > 0 ? doc.lineAt(block.from - 1) : null) : block.ended ? doc.lineAt(block.to) : null;
+  if (!block.ended || !other || other.to === doc.length) return true;
+  const { from, to } = { from: other.from, to: other.to + 1 };
+  const by = up ? from - to : to - from;
+  const { anchor, head } = state.selection.main;
+  view.dispatch({
+    changes: [{ from, to }, { from: up ? block.to : block.from, insert: doc.slice(from, to) }],
+    selection: { anchor: anchor + by, head: head + by }, userEvent: 'move.line', scrollIntoView: true,
+  });
+  return true;
+};
+const copyLine = (up: boolean): Command => (view) => {
+  const { state } = view;
+  if (state.readOnly) return false;
+  const { from, to, ended } = lineBlock(state);
+  if (!ended) return true;
+  const { anchor, head } = state.selection.main;
+  const by = up ? 0 : to - from;
+  view.dispatch({ changes: { from: up ? to : from, insert: state.doc.slice(from, to) }, selection: { anchor: anchor + by, head: head + by }, userEvent: 'input.copyline', scrollIntoView: true });
+  return true;
 };
 const removeLine: Command = (view) => {
+  if (view.state.readOnly) return false;
   const { doc, selection } = view.state;
   let from = doc.lineAt(selection.main.from).from;
   const last = doc.lineAt(selection.main.to);
-  if (last.to === doc.length && from > 0) from -= insideCrlf(doc, from - 1) ? 2 : 1;
+  // The last line takes the ending before it along, unless that is the blank line that ends the head.
+  if (last.to === doc.length && from > 0 && from !== view.state.field(bodyStart, false)) from -= insideCrlf(doc, from - 1) ? 2 : 1;
   view.dispatch({ changes: { from, to: Math.min(doc.length, last.to + 1) }, userEvent: 'delete.line', scrollIntoView: true });
   return true;
 };
 const REPLACED = new Map<Command, Command | null>([
   [insertNewlineAndIndent, null], [insertBlankLine, null], [deleteLine, removeLine],
-  ...[moveLineUp, moveLineDown, copyLineUp, copyLineDown].map((c): [Command, Command] => [c, notLast(c)]),
+  [moveLineUp, moveLine(true)], [moveLineDown, moveLine(false)], [copyLineUp, copyLine(true)], [copyLineDown, copyLine(false)],
 ]);
 // Keys step over and delete a CRLF as one. A click must not: CodeMirror would push a click at
-// the end of a line on to the next line, so for the pointer only wholeCrlf applies.
+// the end of a line on to the next line, so for the pointer only the guard applies.
 let byKey = false;
 const keyed = (run: Command | undefined): Command | undefined =>
   run && ((view) => {
@@ -81,9 +248,27 @@ const keyed = (run: Command | undefined): Command | undefined =>
       byKey = false;
     }
   });
+/** Deletes up to an edge of the line, or the line break when the cursor is at that edge already. */
+const deleteTo = (forward: boolean, edge: (view: EditorView, r: SelectionRange) => number): Command => (view) => {
+  const { state } = view;
+  const r = state.selection.main;
+  const pos = outside(state.doc, edge(view, r));
+  if (!r.empty || (forward ? pos <= r.head : pos >= r.head)) return (forward ? deleteCharForward : deleteCharBackward)(view);
+  view.dispatch({ changes: { from: Math.min(pos, r.head), to: Math.max(pos, r.head) }, userEvent: forward ? 'delete.forward' : 'delete.backward', scrollIntoView: true });
+  return true;
+};
+const toRowStart = keyed(deleteTo(false, (view, r) => view.moveToLineBoundary(r, false).head))!;
+const toRowEnd = keyed(deleteTo(true, (view, r) => view.moveToLineBoundary(r, true).head))!;
+const toLineStart = keyed(deleteTo(false, ({ state }, r) => state.doc.lineAt(r.head).from))!;
+const toLineEnd = keyed(deleteTo(true, ({ state }, r) => state.doc.lineAt(r.head).to))!;
+
 const keys = defaultKeymap.flatMap((b): KeyBinding[] => {
   const own = b.run && REPLACED.get(b.run);
-  return own === null ? [] : [{ ...b, run: keyed(own ?? b.run), shift: keyed(b.shift) }];
+  if (own === null) return [];
+  // Up and down aim at a column. Past the end of a shorter line that is inside its CRLF, and
+  // stepping over it would skip that line, so there the guard alone puts the cursor right.
+  if (/ArrowUp|ArrowDown|Page/.test(b.key ?? '')) return [{ ...b, run: own ?? b.run }];
+  return [{ ...b, run: keyed(own ?? b.run), shift: keyed(b.shift) }];
 });
 
 class Badge extends WidgetType {
@@ -151,22 +336,122 @@ const lineEnds = (ends: boolean) =>
     },
   );
 
-/** A cursor between CR and LF would split the pair with the next key, so it moves before the CR. */
-const wholeCrlf = EditorState.transactionFilter.of((tr) => {
-  if (!tr.selection && !tr.docChanged) return tr;
-  const doc = tr.newDoc;
-  const fix = (p: number) => (insideCrlf(doc, p) ? p - 1 : p);
-  const sel = tr.newSelection;
-  if (!sel.ranges.some((r) => insideCrlf(doc, r.head) || insideCrlf(doc, r.anchor))) return tr;
-  return [tr, { selection: EditorSelection.create(sel.ranges.map((r) => EditorSelection.range(fix(r.anchor), fix(r.head))), sel.mainIndex), sequential: true }];
-});
+// The clipboard. Plain text cannot carry raw bytes, so a copy also puts the editor text itself
+// there, in a format of our own that a reload or a second window can read. It is JSON, which
+// writes the lone surrogates of raw bytes as escapes.
+const CLIP = 'application/x-hermes';
+/** `line`: copied with nothing selected. `bytes`: from a view that shows the bytes as they are, not laid out again. */
+type Clip = { text: string; line: boolean; bytes: boolean };
+const plain = (text: string) => text.replace(/[\udc80-\udcff]/gu, '\ufffd');
+/** Some clipboards rewrite line breaks or drop NUL. */
+const loose = (text: string) => text.replace(/[\r\n\0]/g, '');
 
-// The clipboard cannot carry raw bytes, and does not say which text came from here. Keeping
-// the last copy lets a copy and paste between editors stay exact.
-let copied = { out: '', exact: '' };
-const copyOut = (text: string) => {
-  copied = { out: text.replace(/[\udc80-\udcff]/gu, '\ufffd'), exact: text };
-  return copied.out;
+function readClip(data: DataTransfer): Clip {
+  const text = data.getData('text/plain') || data.getData('text/uri-list');
+  try {
+    const c = JSON.parse(data.getData(CLIP)) as Clip & { v: number };
+    // Any page can put this format on the clipboard. Only what the visible text also says is believed.
+    if (c.v === 1 && typeof c.text === 'string' && loose(plain(c.text)) === loose(text)) return { text: c.text, line: c.line === true, bytes: c.bytes === true };
+  } catch {
+    // Copied somewhere else, or damaged on the way.
+  }
+  return { text, line: false, bytes: false };
+}
+const writeClip = (data: DataTransfer, clip: Clip) => data.setData(CLIP, JSON.stringify({ v: 1, ...clip }));
+
+function clipboard(bytes: boolean, choice: () => Ending): Extension {
+  // What the drop under way holds and where it lands. CodeMirror moves the text; this says what it is.
+  let landing: { clip: Clip | null; pos: number } | null = null;
+  const arrive = (clip: Clip, state: EditorState, pos?: number) => (clip.bytes ? clip.text : pasted(clip.text, state, choice(), pos));
+  const copy = (e: ClipboardEvent, view: EditorView) => {
+    if (!e.clipboardData) return false;
+    const { state } = view;
+    let { from, to } = state.selection.main;
+    const line = from === to;
+    if (line) {
+      const l = state.doc.lineAt(from);
+      [from, to] = [l.from, Math.min(state.doc.length, l.to + 1)];
+    }
+    if (from === to) return true;
+    const text = state.sliceDoc(from, to);
+    e.clipboardData.clearData();
+    e.clipboardData.setData('text/plain', plain(text));
+    writeClip(e.clipboardData, { text, line, bytes });
+    if (e.type === 'cut' && !state.readOnly) view.dispatch({ changes: { from, to }, userEvent: 'delete.cut', scrollIntoView: true });
+    return true;
+  };
+  return [
+    EditorView.clipboardOutputFilter.of(plain),
+    EditorView.clipboardInputFilter.of((text, state) => {
+      const l = landing;
+      landing = null;
+      return arrive(l?.clip ?? { text, line: false, bytes: false }, state, l?.pos);
+    }),
+    EditorView.domEventHandlers({
+      copy,
+      cut: copy,
+      paste(e, view) {
+        const { state } = view;
+        if (state.readOnly || !e.clipboardData) return state.readOnly;
+        const clip = readClip(e.clipboardData);
+        const sel = state.selection.main;
+        if (clip.line && sel.empty) {
+          const at = state.doc.lineAt(sel.head).from;
+          let insert = arrive(clip, state, at);
+          // The last line of a message has no ending to bring along.
+          if (!insert.endsWith('\n')) insert += ENDINGS[endingAt(state, at, choice() === 'cr' ? 'auto' : choice())];
+          view.dispatch({ changes: { from: at, insert: state.toText(insert) }, selection: { anchor: sel.head + insert.length }, userEvent: 'input.paste', scrollIntoView: true });
+        } else if (clip.text) view.dispatch(state.replaceSelection(state.toText(arrive(clip, state))), { userEvent: 'input.paste', scrollIntoView: true });
+        return true;
+      },
+      dragstart(e, view) {
+        const { from, to } = view.state.selection.main;
+        if (e.dataTransfer && from < to) writeClip(e.dataTransfer, { text: view.state.sliceDoc(from, to), line: false, bytes });
+        return false;
+      },
+      dragover(e, view) {
+        // Chrome takes no drop on a mark, such as the one for a lone CR, unless it is told to.
+        if (!view.state.readOnly && !(e.target as HTMLElement).isContentEditable) e.preventDefault();
+        return false;
+      },
+      drop(e, view) {
+        if (view.state.readOnly || !e.dataTransfer) return view.state.readOnly;
+        // The text of a dropped file is read later, by CodeMirror.
+        landing = { clip: e.dataTransfer.files.length ? null : readClip(e.dataTransfer), pos: view.posAtCoords({ x: e.clientX, y: e.clientY }, false) };
+        return false;
+      },
+    }),
+  ];
+}
+
+/**
+ * Chrome can also edit the page by itself: shortcuts that no binding above takes, menus, and
+ * input methods. It knows nothing of the hidden CRs, so each such edit is done here instead,
+ * and one that has no meaning in plain text is refused. Only the text of an input method
+ * that is still being composed has to go through the page; the guard sees the result.
+ */
+const nativeEdits = (enterKey: Command): Extension => {
+  const commands: Record<string, Command | undefined> = {
+    deleteContentBackward: keyed(deleteCharBackward), deleteContentForward: keyed(deleteCharForward),
+    deleteWordBackward: keyed(deleteGroupBackward), deleteWordForward: keyed(deleteGroupForward),
+    deleteSoftLineBackward: toRowStart, deleteSoftLineForward: toRowEnd, deleteHardLineBackward: toLineStart, deleteHardLineForward: toLineEnd,
+    deleteEntireSoftLine: removeLine, insertParagraph: enterKey, insertLineBreak: enterKey,
+  };
+  return Prec.highest(EditorView.domEventHandlers({
+    beforeinput(e, view) {
+      const { state } = view;
+      if (state.readOnly) return true;
+      const type = e.inputType;
+      if (!e.cancelable || e.isComposing || view.compositionStarted || type.startsWith('history')) return false;
+      if (type === 'insertText' || type === 'insertReplacementText') {
+        const insert = state.toText(pasted(e.data ?? e.dataTransfer?.getData('text/plain') ?? '', state, 'auto'));
+        const [r] = type === 'insertReplacementText' ? e.getTargetRanges() : [];
+        if (r) view.dispatch({ changes: { from: view.posAtDOM(r.startContainer, r.startOffset), to: view.posAtDOM(r.endContainer, r.endOffset), insert }, userEvent: 'input.type', scrollIntoView: true });
+        else view.dispatch(state.replaceSelection(insert), { userEvent: 'input.type', scrollIntoView: true });
+      } else commands[type]?.(view);
+      return true;
+    },
+  }));
 };
 
 /**
@@ -180,15 +465,27 @@ export function tooManyMarks(doc: string): boolean {
   return false;
 }
 
-/** `ends` shows unusual line endings; editors always do, a viewer only when asked. */
+const marking = new Compartment();
+/** False once a message holds too many characters that need a mark. */
+export const isMarked = (state: EditorState) => (marking.get(state) as Extension[]).length > 0;
+/** Text that comes in later counts too, before it is drawn. */
+const stopMarking = EditorState.transactionExtender.of((tr) => {
+  if (!tr.docChanged || !isMarked(tr.startState)) return null;
+  let added = 0;
+  tr.changes.iterChanges((_a, _b, _c, _d, text) => (added += text.length));
+  return added > 100 && tooManyMarks(tr.newDoc.toString()) ? { effects: marking.reconfigure([]) } : null;
+});
+
+/** `ends` shows unusual line endings and says that the text is an image of the bytes; editors always do both. */
 export type WireOptions = { bodyOnly: boolean; editable: boolean; ends?: boolean; marks?: boolean; choice: () => Ending };
 
 export function wire({ bodyOnly, editable, ends = editable, marks = true, choice }: WireOptions): Extension {
+  const enterKey: Command = (v) => enter(v, choice());
   return [
     // Only LF splits lines. The default also splits at CR and writes every break back as LF.
     EditorState.lineSeparator.of('\n'),
     bodyOnly ? [] : bodyStart,
-    marks ? [lineEnds(ends), highlightSpecialChars({
+    marking.of(marks ? [lineEnds(ends), highlightSpecialChars({
       // Everything CodeMirror marks except CR, which lineEnds draws.
       specialChars: /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u200b\u200e\u200f\u2028\u2029\u202d\u202e\u2066\u2067\u2069\ufeff\ufff9-\ufffc]/gu,
       addSpecialChars: /[\udc80-\udcff]/gu,
@@ -201,11 +498,20 @@ export function wire({ bodyOnly, editable, ends = editable, marks = true, choice
         el.title = raw ? `Byte ${byte.toString(16).toUpperCase()}, not valid UTF-8. Sent as it is.` : (description ?? '');
         return el;
       },
-    })] : [],
-    wholeCrlf,
-    EditorView.clipboardOutputFilter.of(copyOut),
-    EditorView.clipboardInputFilter.of((text, state) => (text === copied.out ? copied.exact : pasted(text, state, choice()))),
-    keymap.of([{ key: 'Enter', run: (v) => enter(v, choice()), shift: (v) => enter(v, choice()) }, ...keys]),
+    })] : []),
+    stopMarking,
+    foundMatch,
+    guard,
+    // A page that cannot be edited cannot be changed by Chrome either. It can still have the focus.
+    editable ? [] : [EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.contentAttributes.of({ tabindex: '0', 'aria-readonly': 'true' })],
+    clipboard(ends, choice),
+    nativeEdits(enterKey),
+    keymap.of([
+      { key: 'Enter', run: enterKey, shift: enterKey },
+      { key: 'Mod-Shift-Backspace', run: toRowStart },
+      { key: 'Mod-Shift-Delete', run: toRowEnd },
+      ...keys,
+    ]),
   ];
 }
 function enter(view: EditorView, choice: Ending): boolean {

@@ -1,6 +1,6 @@
 import { api } from '../lib/api';
 import { b64ToBytes, bytesToB64, utf8 } from '../lib/bytes';
-import { authority, messageBytes, removeHeader, wasDecoded } from '../lib/http';
+import { authority, copyToSend, messageBytes, removeHeader, wasDecoded } from '../lib/http';
 import type { FlowDetail, RepeaterTab, Target } from '../lib/types';
 import { attempt, go, toast } from './app.svelte';
 
@@ -10,21 +10,47 @@ export const rep = $state({
   tabs: [] as RepeaterTab[],
   active: 0,
   loaded: false,
-  ui: {} as Record<number, TabUi>,
+  /** Which send of its history each tab shows. */
+  at: {} as Record<number, number>,
   sending: {} as Record<number, AbortController>,
   errors: {} as Record<number, string>,
   /** Bumped when a tab's bytes are replaced from outside the editor. */
   rev: 0,
 });
 
-const savedUi: Record<number, Partial<TabUi>> = JSON.parse(localStorage.getItem('hermes.repeater') ?? '{}');
-
+/**
+ * The switches are part of the tab, which the project stores: a tab set to go out as
+ * written stays that way. `at` is only where you are looking.
+ */
 export function tabUi(tab: RepeaterTab): TabUi {
-  return (rep.ui[tab.id] ?? { updateLength: savedUi[tab.id]?.updateLength ?? true, http2: savedUi[tab.id]?.http2 ?? false, at: tab.history.length - 1 });
+  return { updateLength: tab.update_length ?? true, http2: tab.http2 ?? false, at: rep.at[tab.id] ?? tab.history.length - 1 };
 }
 export function setUi(tab: RepeaterTab, patch: Partial<TabUi>) {
-  rep.ui[tab.id] = { ...tabUi(tab), ...patch };
-  localStorage.setItem('hermes.repeater', JSON.stringify(Object.fromEntries(Object.entries(rep.ui).map(([k, v]) => [k, { updateLength: v.updateLength, http2: v.http2 }]))));
+  if (patch.at !== undefined) rep.at[tab.id] = patch.at;
+  if (patch.updateLength === undefined && patch.http2 === undefined) return;
+  if (patch.updateLength !== undefined) tab.update_length = patch.updateLength;
+  if (patch.http2 !== undefined) tab.http2 = patch.http2;
+  save();
+}
+
+/** Set while switches kept by an earlier version in this browser are not yet on the server. */
+let unmigrated = false;
+/** Earlier versions kept the switches in this browser. Moves them into the tabs, once. */
+function migrate() {
+  const stored = localStorage.getItem('hermes.repeater');
+  if (stored === null) return;
+  let old: Record<number, Partial<TabUi>> = {};
+  try {
+    old = JSON.parse(stored) ?? {};
+  } catch {
+    // Unreadable: nothing to carry over.
+  }
+  for (const t of rep.tabs) {
+    t.update_length ??= old[t.id]?.updateLength ?? true;
+    t.http2 ??= old[t.id]?.http2 ?? false;
+  }
+  unmigrated = true;
+  save();
 }
 
 let loading: Promise<void> | null = null;
@@ -38,20 +64,39 @@ export function loadTabs(): Promise<void> {
     rep.tabs = tabs;
     rep.active = tabs[0]?.id ?? 0;
     rep.loaded = true;
+    if (tabs.length) migrate();
   })();
   return loading;
 }
 
 let timer: ReturnType<typeof setTimeout> | undefined;
+let putting = false;
+let dirty = false;
+/** One save at a time: of two in flight the older list could land last. */
+async function put() {
+  if (putting) {
+    dirty = true;
+    return;
+  }
+  putting = true;
+  do {
+    dirty = false;
+    if ((await attempt(api.setTabs($state.snapshot(rep.tabs)))) && unmigrated) {
+      localStorage.removeItem('hermes.repeater');
+      unmigrated = false;
+    }
+  } while (dirty);
+  putting = false;
+}
 export function save() {
   clearTimeout(timer);
   timer = setTimeout(() => {
     timer = undefined;
-    attempt(api.setTabs($state.snapshot(rep.tabs)));
+    put();
   }, 400);
 }
 addEventListener('pagehide', () => {
-  if (timer === undefined || !rep.loaded) return;
+  if ((timer === undefined && !dirty) || !rep.loaded) return;
   clearTimeout(timer);
   timer = undefined;
   attempt(api.setTabs($state.snapshot(rep.tabs), true));
@@ -70,9 +115,10 @@ export async function newTab(init?: Partial<RepeaterTab>, http2 = false) {
     target,
     raw_b64: init?.raw_b64 ?? bytesToB64(utf8(`GET / HTTP/1.1\r\nHost: ${authority(target)}\r\nUser-Agent: Hermes\r\n\r\n`)),
     history: init?.history ?? [],
+    update_length: init?.update_length ?? true,
+    http2,
   };
-  delete savedUi[id];
-  rep.ui[id] = { updateLength: true, http2, at: tab.history.length - 1 };
+  delete rep.at[id];
   rep.tabs.push(tab);
   rep.active = id;
   save();
@@ -83,7 +129,7 @@ export function closeTab(id: number) {
   if (i < 0) return;
   rep.sending[id]?.abort();
   rep.tabs.splice(i, 1);
-  delete rep.ui[id];
+  delete rep.at[id];
   if (rep.active === id) rep.active = rep.tabs[Math.min(i, rep.tabs.length - 1)]?.id ?? 0;
   save();
 }
@@ -100,7 +146,7 @@ export async function sendToRepeater(flowId: number) {
   const d = await attempt(api.flow(flowId));
   if (!d) return;
   await newTab(
-    { target: { scheme: d.scheme, host: d.host, port: d.port }, raw_b64: bytesToB64(requestForEditing(d)), name: `${d.method} ${d.path.split('?')[0]}`.slice(0, 28), history: [] },
+    { target: { scheme: d.scheme, host: d.host, port: d.port }, raw_b64: bytesToB64(copyToSend(d.source, requestForEditing(d))), name: `${d.method} ${d.path.split('?')[0]}`.slice(0, 28), history: [] },
     d.http_version === '2',
   );
   go('repeater');

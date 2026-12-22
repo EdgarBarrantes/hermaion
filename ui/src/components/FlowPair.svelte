@@ -16,6 +16,8 @@
   let frames = $state.raw<WsMessage[]>([]);
   let moreFrames = $state(false);
   let loadingFrames = $state(false);
+  let failedFrames = $state(false);
+  let fullFrames = $state(false);
   /** Bumped after a reconnect: whatever happened meanwhile sent no events here. */
   let resyncs = $state(0);
   let list: { id: number; items: FrameList } | null = null;
@@ -23,16 +25,18 @@
   function framesOf(flow: number) {
     if (list?.id === flow) return list.items;
     const items: FrameList = new FrameList(
-      async (after, limit) => (await api.wsMessages(flow, after || undefined, limit)).messages,
+      (after, limit) => api.wsMessages(flow, after || undefined, limit),
       () => {
         if (list?.items !== items) return;
         frames = [...items.frames];
         moreFrames = items.more;
+        failedFrames = items.failed;
+        fullFrames = items.full;
       },
     );
     list = { id: flow, items };
     frames = [];
-    moreFrames = false;
+    moreFrames = failedFrames = fullFrames = false;
     return items;
   }
 
@@ -42,6 +46,14 @@
     await attempt(list.items.loadMore());
     loadingFrames = false;
   }
+  async function retryFrames() {
+    if (!list) return;
+    loadingFrames = true;
+    await list.items.sync();
+    loadingFrames = false;
+  }
+  /** One frame with its whole recorded payload: events carry only the start. */
+  const wholeFrame = async (f: WsMessage) => (await api.wsMessages(f.flow_id, f.id - 1, 1)).messages.find((m) => m.id === f.id) ?? null;
 
   $effect(() => {
     const target = flowId;
@@ -77,7 +89,16 @@
       events: (batch) => {
         if (!list) return;
         const id = list.id;
-        const fresh = batch.flatMap((e) => (e.type === 'ws.message' && e.message.flow_id === id ? [e.message] : []));
+        // In order: what follows a ws.more waits until the unannounced frames are fetched.
+        let fresh: WsMessage[] = [];
+        for (const e of batch) {
+          if (e.type === 'ws.message' && e.message.flow_id === id) fresh.push(e.message);
+          else if (e.type === 'ws.more' && e.flow_id === id) {
+            if (fresh.length) list.items.live(fresh);
+            fresh = [];
+            list.items.behind();
+          }
+        }
         if (fresh.length) list.items.live(fresh);
       },
       resync: () => resyncs++,
@@ -101,10 +122,12 @@
     {#snippet b()}
       {#if detail?.is_websocket}
         <div class="col">
-          {#if moreFrames}
+          {#if fullFrames}
+            <div class="note">Showing the first {frames.length.toLocaleString()} frames: more would take too much memory here.</div>
+          {:else if moreFrames}
             <div class="note">Showing the first {frames.length.toLocaleString()} frames. <button class="btn" disabled={loadingFrames} onclick={loadMoreFrames}>Load more</button></div>
           {/if}
-          <div class="fill"><WsFrames {frames} /></div>
+          <div class="fill"><WsFrames {frames} gap={failedFrames} busy={loadingFrames} retry={retryFrames} whole={wholeFrame} /></div>
         </div>
       {:else}
         <MessageView side="response" message={detail?.response ?? null} original={detail?.original_response ?? null} extra={meta} empty={detail ? (detail.error ?? 'Waiting for the response.') : 'Loading'} />

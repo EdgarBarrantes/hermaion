@@ -2,18 +2,22 @@
 import { decodeText, isBinary, utf8 } from './bytes';
 import { hexEncode, STEPS } from './codec';
 import { DIFF_MAX, diffLines, diffWords, type DiffOp } from './diff';
+import { linesOf, transformPayload, type Transform } from './intruder';
 import { formatBody } from './pretty';
 
 export type StepOutput = { text: string; bytes: number; error: string; binary: boolean };
 export type Job =
   | { op: 'format'; text: string; type: string }
   | { op: 'diff'; a: string; b: string; by: 'lines' | 'words' }
-  | { op: 'chain'; source: string; steps: string[] };
+  | { op: 'chain'; source: string; steps: string[] }
+  | { op: 'payloads'; sets: { text: string; transforms: Transform[] }[] };
 export type Result<J extends Job> = J extends { op: 'format' }
   ? ReturnType<typeof formatBody>
   : J extends { op: 'diff' }
     ? { ops: DiffOp[]; note: string }
-    : StepOutput[];
+    : J extends { op: 'payloads' }
+      ? string[][]
+      : StepOutput[];
 
 /** Largest input of one decoder step, and how much of its result is shown. */
 const STEP_MAX = 16 * 1024 * 1024;
@@ -42,6 +46,7 @@ async function chain(source: string, ids: string[]): Promise<StepOutput[]> {
 async function output(j: Job) {
   if (j.op === 'format') return formatBody(j.text, j.type);
   if (j.op === 'chain') return chain(j.source, j.steps);
+  if (j.op === 'payloads') return j.sets.map(({ text, transforms }) => (transforms.length ? linesOf(text).map((l) => transformPayload(l, transforms)) : linesOf(text)));
   if (j.a.length > DIFF_MAX || j.b.length > DIFF_MAX) return { ops: [] as DiffOp[], note: 'Too large to compare: each text can be up to 2 MiB.' };
   return { ops: (j.by === 'lines' ? diffLines : diffWords)(j.a, j.b), note: '' };
 }
