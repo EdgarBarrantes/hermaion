@@ -34,6 +34,7 @@ hermes/
     store.rs            SQLite (rusqlite, bundled), one file per project
     scope.rs            scope rules
     rules.rs            match and replace
+    lab.rs              the practice lab, embedded: `hermes learn` unpacks it and runs it with Node
     intruder.rs         attacks (runs the engine from hermes-sender, stores results)
     api/                axum routes, events, embedded UI
     mcp.rs              MCP server over the same functions the API uses
@@ -41,6 +42,8 @@ hermes/
                         TCP or TLS, HTTP/1.1 and h2), response reader, Content-Length update,
                         intruder position parsing and the four payload modes
   ui/                   Svelte 5 + Vite + TypeScript, built to ui/dist
+  lab/                  the practice lab and its course (Node, no packages), embedded in the binary
+  install.sh            builds and installs for one user; makes an archive for other computers
   tests/                integration tests against local test servers only
 ```
 
@@ -48,6 +51,10 @@ Stack: tokio, hyper 1 (HTTP/2), rustls (ring), rcgen, rusqlite (bundled), axum, 
 rust-embed. The proxy's HTTP/1.1 and WebSocket handling is Hermes' own code on the raw bytes, so
 what was sent is what is stored and forwarded (tokio-tungstenite is used by the tests). UI: Svelte 5, Vite, TypeScript, CodeMirror 6. No telemetry, no network calls
 other than the traffic the user sends.
+
+`hermes learn` also runs the lab: written to `lab/` in the data folder at every start, on
+127.0.0.1:9082 and 9083, or on free ports if one of those is taken. It is a child process that ends
+when its stdin closes, so it never outlives Hermes. Only the lab needs Node.
 
 Data lives in `~/.local/share/hermes/`: `ca/` (root key and certificate, key mode 0600) and
 `projects/<name>.db`. `--project <name>` picks the project, default `default`.

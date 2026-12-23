@@ -17,7 +17,7 @@
 
 ## Why Hermes
 
-- **One binary, nothing to configure once built.** The proxy, the UI and the MCP server start together.
+- **One command.** `hermes learn` starts the proxy, the UI, the MCP server and the practice lab together.
 - **Fast.** 50,000 recorded requests in about 14 seconds, using 32 MB of memory. Attacks run at
   several thousand requests per second. It restarts in well under a second.
 - **Your bytes, exactly, over HTTP/1.1.** What you type is what goes on the wire: bare line feeds,
@@ -67,50 +67,50 @@ side-by-side tests. These tools change quickly, so check their sites.
 
 ## Quick start
 
-### 1. Install what it needs
+### 1. Install
+
+You need Linux and:
 
 | Need | Version | Check with |
 |---|---|---|
 | [Rust](https://rustup.rs) | stable | `cargo --version` |
 | [Node.js](https://nodejs.org) | 24 or newer | `node --version` |
 | [pnpm](https://pnpm.io/installation) | 10 or newer | `pnpm --version` |
-| Chrome or Chromium | any recent | for the built-in browser launcher |
+| Chrome or Chromium | any recent | for the windows Hermes opens |
 
-### 2. Build and start
-
-From the project folder, one command:
+Then, from the project folder:
 
 ```sh
-(cd ui && pnpm install && pnpm build) && cargo run --release -- --open
+./install.sh
 ```
 
-The first build takes a few minutes. After that the UI opens in your browser:
+It builds Hermes, which takes a few minutes the first time, and installs it for you alone, without
+root: the program in `~/.local`, and two entries in the applications menu. If something is missing,
+it says what. `./install.sh --uninstall` removes it again and keeps your projects.
+
+To install on a computer without Rust and pnpm, run `./install.sh --package` here, copy the archive
+it makes there, unpack it and run its `./install.sh`. The archive runs on systems as new as yours
+or newer.
+
+### 2. Start
+
+```sh
+hermes learn
+```
+
+This starts everything: Hermes, the practice lab, a browser that already goes through the proxy with
+the [OWASP Top 10 course](#learn-the-owasp-top-10) open in it, and the Hermes window next to it.
+Click around the shop, and **History** fills with your requests. Ctrl-C stops all of it except the
+browser windows.
+
+To work without the lab, use `hermes --open`.
 
 | What | Where |
 |---|---|
 | UI | http://127.0.0.1:9081 |
 | Proxy | `127.0.0.1:9080` |
 | MCP | http://127.0.0.1:9081/mcp |
-
-Later starts need only `./target/release/hermes --open`.
-
-### 3. Start the practice lab
-
-In a second terminal:
-
-```sh
-node lab/server.mjs
-```
-
-It prints the two ports it listens on, for example `{"http":43685,"https":45669}`. Open
-`http://127.0.0.1:<http port>/` for the list of exercises.
-
-### 4. Send your first traffic through Hermes
-
-1. In Hermes, open **Settings** and press **Launch browser**. This browser already uses the
-   proxy and trusts the Hermes certificate.
-2. In that browser, open the lab address from step 3 and click around the shop.
-3. Back in Hermes, **History** fills with the requests you made.
+| Lab | http://127.0.0.1:9082, or a free port if that one is taken: `hermes learn` prints it |
 
 Prefer your own browser? Set its HTTP and HTTPS proxy to `127.0.0.1:9080` and install the
 certificate from http://127.0.0.1:9081/api/ca.pem. Browsers often skip the proxy for local
@@ -134,8 +134,7 @@ From there: press `r` on any History row to send it to the Repeater, `i` for the
 ## Learn the OWASP Top 10
 
 The lab holds a course on the [OWASP Top 10:2025](https://owasp.org/Top10/2025/), the ten most
-serious kinds of security problems in web applications. Open `/learn` on the lab's address, in the
-browser that Hermes launched.
+serious kinds of security problems in web applications. `hermes learn` opens it.
 
 Each of the ten lessons has:
 
@@ -166,17 +165,17 @@ Then ask, for example, "look at what I just browsed and tell me what is worth te
 assistant can read everything in your history. It can send requests only to hosts you have put
 in scope, and Hermes refuses the rest. The tools are described in [docs/MCP.md](docs/MCP.md).
 
-Clients that speak MCP over stdio can use `hermes mcp` as the command, with the full path to
-`target/release/hermes`.
+Clients that speak MCP over stdio can use `hermes mcp` as the command.
 
 ## Options
 
 ```sh
-./target/release/hermes --help
+hermes --help
 ```
 
 | Option | Default | Meaning |
 |---|---|---|
+| `learn` | | Start the practice lab too, and open the course. `learn --no-browser` opens no windows |
 | `--open` | off | Open the UI in a browser window |
 | `--project <name>` | `default` | Keep separate history, scope and rules per project |
 | `--proxy-addr <addr>` | `127.0.0.1:9080` | Where the proxy listens |

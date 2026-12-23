@@ -12,6 +12,7 @@ pub mod exchange;
 pub mod gate;
 pub mod intercept;
 pub mod intruder;
+pub mod lab;
 pub mod listen;
 pub mod mcp;
 pub mod model;
@@ -95,9 +96,13 @@ impl Hermes {
         let events = events::Events::default();
         let store = store::Store::open(&projects.join(format!("{name}.db")), events.clone())?;
         let bind = async |addr| {
-            TcpListener::bind(addr)
-                .await
-                .with_context(|| format!("listening on {addr}"))
+            TcpListener::bind(addr).await.map_err(|e| match e.kind() {
+                std::io::ErrorKind::AddrInUse => anyhow::anyhow!(
+                    "{addr} is in use: is Hermes running already? Stop it first, or pick \
+                         other ports with --proxy-addr and --app-addr"
+                ),
+                _ => anyhow::Error::new(e).context(format!("listening on {addr}")),
+            })
         };
         let proxy = bind(config.proxy_addr).await?;
         let web = bind(config.app_addr).await?;

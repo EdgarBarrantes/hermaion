@@ -7,7 +7,7 @@ or reads your files, never runs a command and never makes a connection. Do not r
 
 ## Run
 
-Needs Node 24. No packages to install.
+`hermes learn` runs it for you. To run it alone you need Node 24, and no packages:
 
 ```sh
 node lab/server.mjs                                   # free ports

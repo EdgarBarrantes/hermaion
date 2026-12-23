@@ -13,6 +13,11 @@ const BIND = '127.0.0.1';
 function parseArgs(argv) {
   const ports = { 'http-port': 0, 'https-port': 0 };
   for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--until-stdin-closes') {
+      // Started by Hermes: when Hermes ends, in whatever way, so does this.
+      process.stdin.on('end', () => process.exit(0)).resume();
+      continue;
+    }
     const m = /^--(http-port|https-port)(?:=(.*))?$/.exec(argv[i]);
     const value = m ? Number(m[2] ?? argv[++i]) : NaN;
     if (!m || !Number.isInteger(value) || value < 0 || value > 65535) {
