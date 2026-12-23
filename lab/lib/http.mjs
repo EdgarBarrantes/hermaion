@@ -27,7 +27,7 @@ export function page(ctx, title, body, { status = 200, headers = {}, scripts = [
   send(ctx, status, 'text/html; charset=utf-8', `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>${esc(title)} | Lantern &amp; Loom</title><link rel="stylesheet" href="/static/app.css"></head>
 <body><header><img src="/static/logo.svg" alt=""><strong>Lantern &amp; Loom</strong>
-<a href="/">Lab index</a><a href="/shop">Shop</a><a href="/login">Log in</a><a href="/account">Account</a><a href="/comments">Comments</a><a href="/chat">Chat</a><a href="/upload">Upload</a></header>
+<a href="/">Lab index</a><a href="/learn">Learn</a><a href="/shop">Shop</a><a href="/login">Log in</a><a href="/account">Account</a><a href="/comments">Comments</a><a href="/chat">Chat</a><a href="/upload">Upload</a></header>
 <main><h1>${esc(title)}</h1>
 ${body}
 </main>${scripts.map((s) => `<script src="${s}" defer></script>`).join('')}</body></html>
@@ -38,8 +38,12 @@ export function redirect(ctx, location, status = 302, headers = {}) {
   send(ctx, status, 'text/plain; charset=utf-8', `Redirecting to ${location}\n`, { Location: location, ...headers });
 }
 
+/** Ids solved since the lab started. Resetting the shop's data keeps them. */
+export const progress = new Set();
+
 /** Marks a response as a solved exercise: always in a header, and returned for use in the body. */
 export function solved(ctx, id) {
+  progress.add(id);
   ctx.res.setHeader('X-Lab-Flag', FLAGS[id]);
   return FLAGS[id];
 }

@@ -48,10 +48,35 @@ const list = [
     'The status page names its neighbours.', 'The fetcher returns the internal metadata credentials, which hold the flag'],
   ['cmdi', '/tools/ping?host=127.0.0.1', 'Command injection (simulated shell)', 'Read /home/shopd/flag.txt',
     'The host is pasted into a shell line. What separates two commands?', 'The ping output includes the contents of the flag file'],
+  ['known-component', '/tools/receipt?text=Thank+you', 'Component with a published vulnerability', 'Use a published advisory against the shop',
+    'Which component answers, and which version? Compare /sbom.json with /advisories.', 'GET /tools/receipt answers with the settings of the vulnerable component'],
+  ['negative-order', '/checkout', 'Missing business rule (negative quantity)', 'Leave the checkout with more credit than you came with',
+    'Log in. The browser refuses some quantities. Does the server?', 'POST /checkout with a session and a negative quantity is accepted and returns the flag'],
+  ['log-forging', '/audit/log', 'Log injection', 'Make the audit log say that admin logged in',
+    'A failed login is written down with the username as typed. What ends a line in a log?', 'GET /audit/log returns the flag once a username holds a line break followed by a line in the log\'s own format'],
+  ['fail-open', '/members/archive?pass=1234', 'Access check that fails open', 'Get into the archive without a valid pass',
+    'A wrong pass is refused. What about one the check cannot even read?', 'GET /members/archive with a pass that makes the check throw is let in and returns the flag'],
 ];
+
+/** The OWASP Top 10:2025 category and the CWE of each exercise, as OWASP maps them. */
+const TOPICS = {
+  A01: { idor: 639, bfla: 862, 'method-tamper': 285, traversal: 22, csrf: 352, 'open-redirect': 601, ssrf: 918 },
+  A02: { cors: 942, xxe: 611 },
+  A03: { 'known-component': 1395 },
+  A04: { 'jwt-weak': 326, 'jwt-none': 347, 'reset-token': 340 },
+  A05: { 'sqli-login': 89, 'sqli-union': 89, 'xss-reflected': 79, 'xss-stored': 79, 'xss-dom': 79, cmdi: 78 },
+  A06: { 'negative-order': 602 },
+  // OWASP names enumeration in the text of A07, but lists no CWE for it. 204 is the usual one.
+  A07: { 'user-enum': 204, 'brute-force': 307, otp: 307 },
+  A08: { 'cookie-role': 565, 'mass-assignment': 915 },
+  A09: { 'log-forging': 117 },
+  A10: { 'verbose-error': 209, 'fail-open': 636 },
+};
+const topic = Object.fromEntries(Object.entries(TOPICS).flatMap(([owasp, ids]) =>
+  Object.entries(ids).map(([id, cwe]) => [id, { owasp, cwe: `CWE-${cwe}` }])));
 
 export const FLAGS = Object.fromEntries(list.map(([id], i) =>
   [id, `FLAG{${id}-${((i + 1) * 0x9e3779b1 >>> 0).toString(16).padStart(8, '0')}}`]));
 
 export const EXERCISES = list.map(([id, url, weakness, title, hint, success]) =>
-  ({ id, title, url, class: weakness, hint, check: { success, flag: FLAGS[id] } }));
+  ({ id, title, url, class: weakness, ...topic[id], hint, check: { success, flag: FLAGS[id] } }));

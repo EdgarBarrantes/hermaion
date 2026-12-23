@@ -1,6 +1,7 @@
 // The ordinary shop: pages, API, assets and protocol features that make traffic look real.
 import { createHash, randomBytes } from 'node:crypto';
-import { esc, json, page, redirect, send, multipart, cookies } from './http.mjs';
+import { esc, json, page, progress, redirect, send, multipart, cookies } from './http.mjs';
+import { learnRoutes } from './learn.mjs';
 import { ASSETS } from './assets.mjs';
 import { EXERCISES } from './exercises.mjs';
 import { reset, state } from './state.mjs';
@@ -16,13 +17,16 @@ for (let i = 0; i < DOWNLOAD.length; i += 4) DOWNLOAD.writeUInt32LE(Math.imul(i,
 const products = () => state.db.prepare('SELECT * FROM products ORDER BY id').all();
 
 export const shopRoutes = [
+  ...learnRoutes,
   ['GET', '/', (ctx) => page(ctx, 'Practice lab', `
 <p class="warn"><strong>Deliberately vulnerable.</strong> A practice target for web security study. Loopback only.</p>
 <p>Test accounts: <code>alice / wonderland</code>, <code>bob / builder</code>. Answer key and flags: <a href="/__lab">/__lab</a>. Start over: <code>POST /__reset</code>.</p>
-<table><tr><th>Exercise</th><th>Where</th><th>Weakness</th><th>Hint</th></tr>
-${EXERCISES.map((e) => `<tr id="${e.id}"><td>${esc(e.title)}</td><td><a href="${esc(e.url)}">${esc(e.url)}</a></td><td>${esc(e.class)}</td><td>${esc(e.hint)}</td></tr>`).join('\n')}
+<p>New to this? <a href="/learn">Learn the OWASP Top 10</a> takes these exercises one topic at a time. Solved so far: ${progress.size} of ${EXERCISES.length}.</p>
+<table><tr><th>Exercise</th><th>Where</th><th>Weakness</th><th>OWASP</th><th>Hint</th></tr>
+${EXERCISES.map((e) => `<tr id="${e.id}"><td>${progress.has(e.id) ? '&#10003; ' : ''}${esc(e.title)}</td><td><a href="${esc(e.url)}">${esc(e.url)}</a></td><td>${esc(e.class)}</td><td><a href="/learn/${e.owasp}">${e.owasp}</a></td><td>${esc(e.hint)}</td></tr>`).join('\n')}
 </table>`)],
   ['GET', '/__lab', (ctx) => json(ctx, 200, { name: 'hermes-lab', exercises: EXERCISES })],
+  ['GET', '/__progress', (ctx) => json(ctx, 200, { solved: [...progress], total: EXERCISES.length })],
   ['POST', '/__reset', (ctx) => { reset(); json(ctx, 200, { ok: true }); }],
 
   ['GET', '/shop', (ctx) => {

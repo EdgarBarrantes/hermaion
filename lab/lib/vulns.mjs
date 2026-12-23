@@ -40,6 +40,12 @@ function startSession(ctx, user) {
   ]);
 }
 
+/** The audit log. The flaw of log-forging: what the visitor typed goes in as it is. */
+function audit(event, username) {
+  if (state.audit.length >= 200) state.audit.shift();
+  state.audit.push(`${new Date().toISOString()} ${event} user=${username}`);
+}
+
 // sqli-login
 function login(ctx, _m, fields) {
   const { username = '', password = '' } = fields(ctx);
@@ -53,7 +59,11 @@ function login(ctx, _m, fields) {
   } catch (err) {
     return fail(500, `SQL error: ${err.message}`);
   }
-  if (!user || typeof user.id !== 'number') return fail(401, 'Wrong username or password.');
+  if (!user || typeof user.id !== 'number') {
+    audit('login failed', username);
+    return fail(401, 'Wrong username or password.');
+  }
+  audit('login ok', user.username);
   startSession(ctx, user);
   const injected = user.username !== username || user.password !== password;
   const flag = injected ? solved(ctx, 'sqli-login') : undefined;
@@ -135,7 +145,85 @@ function staffOtp(ctx, _m, fields) {
   json(ctx, 200, { ok: true, welcome: pending.username, flag: solved(ctx, 'otp') });
 }
 
+// known-component: a made-up library. Its list of parts and its advisories are what a real one would publish.
+const RECEIPT_PRESS = '3.1.0';
+const COMPONENTS = [
+  { name: 'loom-grid', version: '4.1.0' },
+  { name: 'receipt-press', version: RECEIPT_PRESS },
+  { name: 'thread-xml', version: '0.9.2' },
+  { name: 'wick-cache', version: '2.0.3' },
+];
+const ADVISORIES = [
+  { id: 'LAB-ADV-01', component: 'loom-grid', affected: 'before 4.0.2', fixed: '4.0.2', summary: 'Script in a column title runs in the page.' },
+  { id: 'LAB-ADV-02', component: 'wick-cache', affected: '1.x', fixed: '2.0.0', summary: 'A cached page can be served to another visitor.' },
+  { id: 'LAB-ADV-03', component: 'receipt-press', affected: 'before 3.1.4', fixed: '3.1.4',
+    summary: 'A layout made for debugging was left in. Adding layout=debug to a request prints the settings of the server, secrets included.' },
+  { id: 'LAB-ADV-04', component: 'thread-xml', affected: 'before 0.9.0', fixed: '0.9.0', summary: 'A deeply nested document exhausts memory.' },
+];
+
+function receipt(ctx) {
+  const headers = { 'X-Powered-By': `receipt-press/${RECEIPT_PRESS}` };
+  if (ctx.query.get('layout') === 'debug') {
+    return json(ctx, 200, { component: 'receipt-press', settings: { paper: '80mm', signing_key: solved(ctx, 'known-component') } }, headers);
+  }
+  const text = (ctx.query.get('text') ?? '').slice(0, 500);
+  send(ctx, 200, 'text/plain; charset=utf-8', `*** Lantern & Loom ***\n${text}\n`, headers);
+}
+
+// negative-order: every value is checked for its type, and no rule says what an order may be.
+function checkout(ctx, _m, fields) {
+  const user = needUser(ctx);
+  if (!user) return;
+  const input = fields(ctx);
+  const quantity = Number(input.quantity);
+  const product = state.db.prepare('SELECT * FROM products WHERE id = ?').get(Number(input.product) || 0);
+  if (!product) return json(ctx, 400, { error: 'no such product' });
+  if (!Number.isInteger(quantity) || Math.abs(quantity) > 1000) return json(ctx, 400, { error: 'quantity must be a whole number, 1000 at most' });
+  const total = product.price * quantity;
+  const credit = Number(user.credit) - total;
+  if (!(credit >= 0)) return json(ctx, 402, { error: 'not enough credit', total, credit: user.credit });
+  state.db.prepare('UPDATE users SET credit = ? WHERE id = ?').run(credit, user.id);
+  json(ctx, 200, { ok: true, product: product.name, quantity, total, credit, flag: quantity < 0 ? solved(ctx, 'negative-order') : undefined });
+}
+
+const PASSES = new Set([4021n, 7730n, 9154n]);
+
 export const vulnRoutes = [
+  ['GET', '/sbom.json', (ctx) => json(ctx, 200, { note: 'Components this shop is built from.', components: COMPONENTS })],
+  ['GET', '/advisories', (ctx) => json(ctx, 200, { note: 'Published advisories. Made up, like the components.', advisories: ADVISORIES })],
+  ['GET', '/tools/receipt', receipt],
+
+  ['GET', '/checkout', (ctx) => {
+    const user = sessionUser(ctx);
+    if (!user) return redirect(ctx, '/login');
+    const options = state.db.prepare('SELECT id, name, price FROM products ORDER BY id').all();
+    page(ctx, 'Checkout', `<p>Your credit: ${esc(user.credit)}</p>
+<form method="post" action="/checkout"><p><select name="product">${options.map((p) => `<option value="${p.id}">${esc(p.name)} (${p.price})</option>`).join('')}</select>
+<input name="quantity" type="number" min="1" value="1"></p><button>Buy</button></form>`);
+  }],
+  ['POST', '/checkout', checkout],
+
+  // log-forging
+  ['GET', '/audit/log', (ctx) => {
+    const forged = state.audit.some((entry) => entry.split(/\r\n|\r|\n/).slice(1).some((line) => /^\d{4}-\d\d-\d\dT\S+ login ok user=\S/.test(line)));
+    const note = forged ? `# solved: ${solved(ctx, 'log-forging')}\n` : '';
+    send(ctx, 200, 'text/plain; charset=utf-8', `# customer logins, oldest first\n${note}${state.audit.map((entry) => `${entry}\n`).join('')}`);
+  }],
+
+  // fail-open
+  ['GET', '/members/archive', (ctx) => {
+    const pass = (ctx.query.get('pass') ?? '').slice(0, 100);
+    let allowed = true;
+    let broke = false;
+    try {
+      allowed = PASSES.has(BigInt(pass));
+    } catch {
+      broke = true; // The flaw: the check never gave an answer, and allowed is still true.
+    }
+    if (!allowed) return page(ctx, 'Archive', `<p>Pass ${esc(pass || '(none)')} is not on the list.</p>`, { status: 403 });
+    page(ctx, 'Archive', `<p>Shelves of old pattern books.</p>${broke ? flagNote(ctx, 'fail-open') : ''}`);
+  }],
+
   ['GET', '/login', (ctx) => page(ctx, 'Log in', `${form('/login', ['username', 'password'], 'Log in')}<p><a href="/password/forgot">Forgot your password?</a></p>`)],
   ['POST', '/login', login],
   ['POST', '/api/login', login],
@@ -147,7 +235,7 @@ export const vulnRoutes = [
     const user = sessionUser(ctx);
     if (!user) return redirect(ctx, '/login');
     page(ctx, 'Account', `<p>Signed in as ${esc(user.username)} (${esc(user.role)}). Email: ${esc(user.email)}</p>
-<ul><li><a href="/account/email">Change email</a></li><li><a href="/api/orders/${user.id + 1000}">My order</a></li><li><a href="/api/profile">My profile (JSON)</a></li><li><a href="/members/lounge">Members lounge</a></li><li><a href="/mail/inbox">Inbox</a></li></ul>
+<ul><li><a href="/account/email">Change email</a></li><li><a href="/api/orders/${user.id + 1000}">My order</a></li><li><a href="/api/profile">My profile (JSON)</a></li><li><a href="/members/lounge">Members lounge</a></li><li><a href="/checkout">Checkout</a></li><li><a href="/mail/inbox">Inbox</a></li></ul>
 ${user.role === 'admin' ? '<p><a href="/admin/users">Admin: users</a></p>' : '<!-- admin menu: /admin/users -->'}`);
   }],
 

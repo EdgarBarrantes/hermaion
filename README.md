@@ -23,8 +23,8 @@
 - **Your bytes, exactly, over HTTP/1.1.** What you type is what goes on the wire: bare line feeds,
   duplicate headers, conflicting lengths. That is what request smuggling practice needs. HTTP/2
   requests are tidied up before they are sent.
-- **Built to learn on.** It ships with a practice lab of 24 vulnerable exercises, each with a
-  flag to capture.
+- **Built to learn on.** It ships with a course on the [OWASP Top 10](#learn-the-owasp-top-10) and
+  a practice lab of 28 vulnerable exercises, each with a flag to capture.
 - **Works with AI assistants.** Claude Code, Codex, Pi, or any MCP client, can read your history
   and send requests, but only inside the scope you set.
 - **Private.** Everything listens on localhost unless you open the proxy to other machines
@@ -45,7 +45,7 @@ out-of-band testing, and runs on Linux only. If you need a full-featured tool, u
 | [ZAP](https://www.zaproxy.org) | Free, Apache-2.0 | Yes | Yes | Official add-on (alpha) | Automated scans and CI |
 | [Open Suite](https://github.com/open-web-security/open-suite) | Free, AGPL-3.0 | Yes, the ZAP engine | Yes | Built in | A complete open source toolkit in one app |
 | [Caido](https://caido.io) | Free tier with limits, paid plans, proprietary | Not built in | Yes | Official skill, community server | A light, modern interface for manual testing |
-| **Hermes** | Free, MIT | No | No | Built in | Tinkering, and the practice lab that comes with it |
+| **Hermes** | Free, MIT | No | No | Built in | Learning the OWASP Top 10 on the lab that comes with it, and tinkering |
 
 Compared in December 2026 from each project's own pages and general knowledge, not from
 side-by-side tests. These tools change quickly, so check their sites.
@@ -130,6 +130,29 @@ A login that can be bypassed with SQL injection:
 
 From there: press `r` on any History row to send it to the Repeater, `i` for the Intruder, and
 `?` for every shortcut. The lab's exercises are listed in [lab/README.md](lab/README.md).
+
+## Learn the OWASP Top 10
+
+The lab holds a course on the [OWASP Top 10:2025](https://owasp.org/Top10/2025/), the ten most
+serious kinds of security problems in web applications. Open `/learn` on the lab's address, in the
+browser that Hermes launched.
+
+Each of the ten lessons has:
+
+1. The idea in plain words, and how to spot the problem.
+2. A flaw to exploit, step by step, with Hermes.
+3. More exercises to solve on your own, with hints you can open (in most lessons).
+4. The repair, with code before and after.
+5. Questions to check that you understood it.
+
+No earlier security knowledge is needed. It helps to know roughly what a web request is. The lab
+remembers what you solved until you stop it.
+
+**With a tutor.** Open Claude Code in this folder and ask it to "teach me the OWASP Top 10". It uses
+the `hermes-tutor` skill: it gives hints one at a time and asks you to explain, and does not hand you
+the answers. With another assistant, point it to
+[.claude/skills/hermes-tutor/SKILL.md](.claude/skills/hermes-tutor/SKILL.md). To let it see what you
+tried, connect it as described below.
 
 ## Connect an AI assistant
 

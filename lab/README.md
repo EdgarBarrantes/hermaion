@@ -26,34 +26,44 @@ Accounts: `alice / wonderland`, `bob / builder`. A solved exercise returns its `
 Using a browser through a proxy: browsers often skip the proxy for loopback addresses. Chrome
 needs `--proxy-bypass-list="<-loopback>"`, Firefox `network.proxy.allow_hijacking_localhost`.
 
+## The course
+
+`/learn` teaches the OWASP Top 10:2025 with these exercises: ten lessons, each with a walkthrough,
+the repair and questions. The text is in `lib/lessons.mjs`. `GET /__progress` lists what was
+solved since the lab started; a reset of the data keeps it.
+
 ## Exercises
 
-| id | URL | Weakness |
-|---|---|---|
-| sqli-login | `/login` | SQL injection, login bypass |
-| sqli-union | `/products/search?q=` | SQL injection, UNION read |
-| xss-reflected | `/greet?name=` | Reflected XSS |
-| xss-stored | `/comments` | Stored XSS |
-| xss-dom | `/welcome` (report to `/welcome/report`) | DOM XSS |
-| idor | `/api/orders/{id}` | Insecure direct object reference |
-| bfla | `/admin/users` | Missing function-level access control |
-| user-enum | `/staff/login` | Username enumeration |
-| brute-force | `/staff/login` | No rate limit, weak password |
-| otp | `/staff/otp` | 4 digit code, no rate limit |
-| csrf | `/account/email` | Cross-site request forgery |
-| open-redirect | `/out?url=` | Open redirect |
-| traversal | `/files/view?name=` | Path traversal (fake file tree) |
-| jwt-weak | `/api/jwt/reports` | Weak HMAC secret |
-| jwt-none | `/api/jwt/preview` | `alg: none` accepted |
-| cookie-role | `/members/lounge` | Role stored in a base64 cookie |
-| mass-assignment | `/api/profile` | Mass assignment |
-| verbose-error | `/api/products/{id}` | Stack trace and debug data in errors |
-| cors | `/api/account` | Origin reflected with credentials |
-| method-tamper | `/admin/maintenance` | HTTP method tampering |
-| reset-token | `/password/forgot`, `/password/reset` | Predictable reset token |
-| xxe | `/api/stock/import` | XML external entity (fake file tree) |
-| ssrf | `/tools/fetch?url=` | SSRF (made-up internal hosts) |
-| cmdi | `/tools/ping?host=` | Command injection (pretend shell) |
+| id | URL | Weakness | OWASP 2025 |
+|---|---|---|---|
+| sqli-login | `/login` | SQL injection, login bypass | A05 |
+| sqli-union | `/products/search?q=` | SQL injection, UNION read | A05 |
+| xss-reflected | `/greet?name=` | Reflected XSS | A05 |
+| xss-stored | `/comments` | Stored XSS | A05 |
+| xss-dom | `/welcome` (report to `/welcome/report`) | DOM XSS | A05 |
+| idor | `/api/orders/{id}` | Insecure direct object reference | A01 |
+| bfla | `/admin/users` | Missing function-level access control | A01 |
+| user-enum | `/staff/login` | Username enumeration | A07 |
+| brute-force | `/staff/login` | No rate limit, weak password | A07 |
+| otp | `/staff/otp` | 4 digit code, no rate limit | A07 |
+| csrf | `/account/email` | Cross-site request forgery | A01 |
+| open-redirect | `/out?url=` | Open redirect | A01 |
+| traversal | `/files/view?name=` | Path traversal (fake file tree) | A01 |
+| jwt-weak | `/api/jwt/reports` | Weak HMAC secret | A04 |
+| jwt-none | `/api/jwt/preview` | `alg: none` accepted | A04 |
+| cookie-role | `/members/lounge` | Role stored in a base64 cookie | A08 |
+| mass-assignment | `/api/profile` | Mass assignment | A08 |
+| verbose-error | `/api/products/{id}` | Stack trace and debug data in errors | A10 |
+| cors | `/api/account` | Origin reflected with credentials | A02 |
+| method-tamper | `/admin/maintenance` | HTTP method tampering | A01 |
+| reset-token | `/password/forgot`, `/password/reset` | Predictable reset token | A04 |
+| xxe | `/api/stock/import` | XML external entity (fake file tree) | A02 |
+| ssrf | `/tools/fetch?url=` | SSRF (made-up internal hosts) | A01 |
+| cmdi | `/tools/ping?host=` | Command injection (pretend shell) | A05 |
+| known-component | `/tools/receipt?text=` | Component with a published vulnerability | A03 |
+| negative-order | `/checkout` | Missing business rule | A06 |
+| log-forging | `/audit/log` | Log injection | A09 |
+| fail-open | `/members/archive?pass=` | Access check that fails open | A10 |
 
 Solved by the server's judgement, not a browser: the three XSS exercises flag a payload that
 looks executable (a script tag, an event handler, a `javascript:` URL). Check in a browser that

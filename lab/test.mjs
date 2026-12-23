@@ -261,6 +261,96 @@ test('command injection is simulated', async () => {
   assert.match(res.text, /sh: constructor: not found/);
 });
 
+test('known component: only the advisory that applies works', async () => {
+  const plain = await request('/tools/receipt?text=hi');
+  unsolved(plain);
+  assert.equal(plain.headers['x-powered-by'], 'receipt-press/3.1.0');
+  const { components } = JSON.parse((await request('/sbom.json')).text);
+  const { advisories } = JSON.parse((await request('/advisories')).text);
+  const older = (a, b) => a.localeCompare(b, 'en', { numeric: true }) < 0;
+  const open = advisories.filter((a) => older(components.find((c) => c.name === a.component).version, a.fixed));
+  assert.deepEqual(open.map((a) => a.component), ['receipt-press']);
+  solves('known-component', await request('/tools/receipt?text=hi&layout=debug'));
+});
+
+test('negative order', async () => {
+  const cookie = await alice();
+  const buy = (product, quantity) => post('/checkout', { product, quantity }, { cookie });
+  assert.equal((await post('/checkout', { product: 4, quantity: 1 })).status, 401);
+  assert.equal((await buy(1, 1)).status, 402);
+  const honest = await buy(4, 1);
+  unsolved(honest);
+  assert.equal(JSON.parse(honest.text).credit, 11);
+  for (const bad of ['x', 1.5, 1001, -1001, null]) assert.notEqual((await buy(4, bad)).status, 500, String(bad));
+  assert.equal((await buy(99, 1)).status, 400);
+  const res = await buy(4, -5);
+  solves('negative-order', res);
+  assert.equal(JSON.parse(res.text).credit, 56);
+  assert.equal((await buy(1, 1)).status, 200);
+});
+
+test('log forging', async () => {
+  const fail = (username) => request('/login', { method: 'POST', body: `username=${username}&password=x`, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+  await alice();
+  await fail('someone');
+  await fail('two%0alines');
+  const honest = await request('/audit/log');
+  unsolved(honest);
+  assert.match(honest.text, /login ok user=alice\n.* login failed user=someone\n/);
+  await fail('x%0a2026-01-01T09:00:00.000Z login ok user=admin');
+  const forged = await request('/audit/log');
+  solves('log-forging', forged);
+  assert.match(forged.text, /^2026-01-01T09:00:00\.000Z login ok user=admin$/m);
+});
+
+test('the archive check fails open', async () => {
+  for (const pass of ['', '?pass=', '?pass=1234', '?pass=-1']) {
+    const res = await request(`/members/archive${pass}`);
+    assert.equal(res.status, 403, pass);
+    unsolved(res);
+  }
+  unsolved(await request('/members/archive?pass=4021'));
+  solves('fail-open', await request('/members/archive?pass=abc'));
+});
+
+test('the course covers all ten topics and every exercise', async () => {
+  const { exercises } = JSON.parse((await request('/__lab')).text);
+  const ids = Array.from({ length: 10 }, (_, i) => `A${String(i + 1).padStart(2, '0')}`);
+  const index = await request('/learn');
+  const seen = [];
+  const links = new Set();
+  for (const id of ids) {
+    assert.ok(index.text.includes(`href="/learn/${id}"`), id);
+    const res = await request(`/learn/${id}`);
+    assert.equal(res.status, 200, id);
+    unsolved(res);
+    const own = exercises.filter((e) => e.owasp === id);
+    assert.ok(own.length > 0, `${id} has no exercise`);
+    for (const e of own) {
+      assert.ok(res.text.includes(e.title.replace(/'/g, '&#39;')), `${id} lacks ${e.id}`);
+      assert.match(e.cwe, /^CWE-\d+$/);
+      seen.push(e.id);
+    }
+    // Markup that was not turned into HTML would show as it is.
+    assert.doesNotMatch(res.text.replace(/<pre>[\s\S]*?<\/pre>/g, ''), /\*\*|`|\]\(/, id);
+    for (const [, href] of res.text.matchAll(/href="(\/[^"]*)"/g)) links.add(href.replace(/&#38;/g, '&'));
+  }
+  assert.deepEqual(seen.sort(), Object.keys(FLAG).sort());
+  const cookie = await alice();
+  for (const href of links) assert.notEqual((await request(href, { headers: { cookie } })).status, 404, href);
+  assert.equal((await request('/learn/a03')).headers.location, '/learn/A03');
+  assert.equal((await request('/learn/A11')).status, 404);
+});
+
+test('progress survives a reset of the data', async () => {
+  await request('/members/archive?pass=abc');
+  await post('/__reset', {});
+  const { solved, total } = JSON.parse((await request('/__progress')).text);
+  assert.ok(solved.includes('fail-open'));
+  assert.equal(total, Object.keys(FLAG).length);
+  assert.match((await request('/learn/A10')).text, /&#10003; Get into the archive/);
+});
+
 test('every exercise was solved and flags are distinct', async () => {
   assert.deepEqual([...tried].sort(), Object.keys(FLAG).sort());
   assert.equal(new Set(Object.values(FLAG)).size, Object.keys(FLAG).length);

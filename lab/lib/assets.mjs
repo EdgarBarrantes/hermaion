@@ -6,6 +6,8 @@ body{font:15px/1.5 system-ui,sans-serif;color:var(--ink);background:var(--paper)
 header,main{max-width:56rem;margin:0 auto;padding:1rem}
 header{border-bottom:1px solid var(--line);display:flex;gap:1rem;align-items:center;flex-wrap:wrap}
 a{color:var(--accent)} table{border-collapse:collapse} td,th{border:1px solid var(--line);padding:.3rem .6rem;text-align:left;vertical-align:top}
+pre{background:#fff;border:1px solid var(--line);padding:.6rem .8rem;overflow-x:auto} code{background:#ece3d1;padding:0 .2rem}
+details{margin:.4rem 0} summary{cursor:pointer}
 input,textarea,button{font:inherit;padding:.3rem .5rem;margin:.2rem 0}
 .warn{background:#ffe9b0;padding:.5rem .8rem;border:1px solid #c99a1d}
 #ticker{font-variant-numeric:tabular-nums}
