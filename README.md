@@ -17,6 +17,7 @@
 
 ## Why Hermaion
 
+- **Easy to begin with.** The app shows you what to do first, and each screen explains itself.
 - **One command.** `hermaion learn` starts the proxy, the UI, the MCP server and the practice lab together.
 - **Fast.** 50,000 recorded requests in about 14 seconds, using 32 MB of memory. Attacks run at
   several thousand requests per second. It restarts in well under a second.
@@ -32,11 +33,9 @@
 
 > Use Hermaion only on the practice lab and on systems you are allowed to test.
 
-## A note on what this is
+## How it compares
 
-Hermaion was built for fun and to try things out. It works, but it is a small personal project and
-does not aim to match the full toolkits: it has no vulnerability scanner, no extensions, no
-out-of-band testing, and runs on Linux only. If you need a full-featured tool, use one of these:
+Each of these tools is good at something different:
 
 | Tool | Cost and license | Scanner | Extensions | AI (MCP) | Choose it for |
 |---|---|---|---|---|---|
@@ -45,7 +44,7 @@ out-of-band testing, and runs on Linux only. If you need a full-featured tool, u
 | [ZAP](https://www.zaproxy.org) | Free, Apache-2.0 | Yes | Yes | Official add-on (alpha) | Automated scans and CI |
 | [Open Suite](https://github.com/open-web-security/open-suite) | Free, AGPL-3.0 | Yes, the ZAP engine | Yes | Built in | A complete open source toolkit in one app |
 | [Caido](https://caido.io) | Free tier with limits, paid plans, proprietary | Not built in | Yes | Official skill, community server | A light, modern interface for manual testing |
-| **Hermaion** | Free, MIT | No | No | Built in | Learning the OWASP Top 10 on the lab that comes with it, and tinkering |
+| **Hermaion** | Free, MIT | No | No | Built in | Learning web security hands-on, with a course and a lab built in; exact control over requests |
 
 Compared in December 2026 from each project's own pages and general knowledge, not from
 side-by-side tests. These tools change quickly, so check their sites.
@@ -69,28 +68,20 @@ side-by-side tests. These tools change quickly, so check their sites.
 
 ### 1. Install
 
-You need Linux and:
-
-| Need | Version | Check with |
-|---|---|---|
-| [Rust](https://rustup.rs) | stable | `cargo --version` |
-| [Node.js](https://nodejs.org) | 24 or newer | `node --version` |
-| [pnpm](https://pnpm.io/installation) | 10 or newer | `pnpm --version` |
-| Chrome or Chromium | any recent | for the windows Hermaion opens |
-
-Then, from the project folder:
+On Linux (x86-64), in a terminal:
 
 ```sh
-./install.sh
+curl -fsSL https://github.com/EdgarBarrantes/hermaion/releases/latest/download/install.sh | sh
 ```
 
-It builds Hermaion, which takes a few minutes the first time, and installs it for you alone, without
-root: the program in `~/.local`, and two entries in the applications menu. If something is missing,
-it says what. `./install.sh --uninstall` removes it again and keeps your projects.
+It downloads the latest release, checks it, and installs it for you alone, without root: the program
+in `~/.local`, and two entries in the applications menu. It runs on Ubuntu 22.04, Debian 12, Fedora 36
+and anything newer.
 
-To install on a computer without Rust and pnpm, run `./install.sh --package` here, copy the archive
-it makes there, unpack it and run its `./install.sh`. The archive runs on systems as new as yours
-or newer.
+You also want [Chrome or Chromium](https://www.google.com/chrome/), for the windows Hermaion opens, and
+[Node.js](https://nodejs.org) 24 or newer, for the practice lab.
+
+To remove it, run the same command with `| sh -s -- --uninstall` at the end. Your projects stay.
 
 ### 2. Start
 
@@ -100,10 +91,17 @@ hermaion learn
 
 This starts everything: Hermaion, the practice lab, a browser that already goes through the proxy with
 the [OWASP Top 10 course](#learn-the-owasp-top-10) open in it, and the Hermaion window next to it.
-Click around the shop, and **History** fills with your requests. Ctrl-C stops all of it except the
-browser windows.
+Ctrl-C stops all of it except the browser windows.
 
-To work without the lab, use `hermaion --open`.
+To work without the lab, use `hermaion --open`. The lab can still be started from the app.
+
+### 3. Follow the first steps
+
+New to tools like this? The **Start** screen walks you through the main ones in five steps, and ticks
+each off when you have done it. By the third you have found your first security hole. Every other
+screen says at the top what it is for and what to do there; **Hide guide** puts that away.
+
+<p align="center"><img src="docs/img/start.png" alt="The Start screen with the first steps" width="860"></p>
 
 | What | Where |
 |---|---|
@@ -190,8 +188,20 @@ hermaion --help
 - Requests an assistant sends over MCP are refused unless the target is in your scope.
 - Traffic shown to an assistant is marked as untrusted data, so text planted in a web page is
   not taken for an instruction.
-- Your data stays in `~/.local/share/hermaion`. Nothing is sent anywhere except the traffic you
-  cause.
+- Your data stays on your computer, in `~/.local/share/hermaion`. Nothing is sent anywhere except the
+  traffic you cause.
+
+## Build it yourself
+
+You need Linux, [Rust](https://rustup.rs), [Node.js](https://nodejs.org) 24 or newer,
+[pnpm](https://pnpm.io/installation) 10 or newer and a C compiler. Then, from the project folder:
+
+```sh
+./install.sh
+```
+
+It builds Hermaion, which takes a few minutes the first time, and installs it as above. If something is
+missing, it says what. `./install.sh --package` makes the archive of a release instead.
 
 ## Run the tests
 
@@ -223,7 +233,3 @@ Turn on the hooks that refuse a commit or a push containing a secret. They need
 ```sh
 git config core.hooksPath .githooks
 ```
-
-## Status
-
-Version 0.1, Linux only.

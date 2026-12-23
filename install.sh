@@ -1,5 +1,7 @@
 #!/bin/sh
 # Installs Hermaion for the current user. No root, and nothing outside the folders named below.
+#   curl -fsSL https://github.com/EdgarBarrantes/hermaion/releases/latest/download/install.sh | sh
+#                              download the latest release and install it
 #   ./install.sh               build (or use the program next to this file) and install
 #   ./install.sh --uninstall   remove it; your projects and the certificate stay
 #   ./install.sh --package     make an archive for a computer without Rust and pnpm
@@ -7,7 +9,12 @@ set -eu
 
 NAME=hermaion
 TITLE=Hermaion
-HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+RELEASE=${HERMAION_RELEASE:-https://github.com/EdgarBarrantes/hermaion/releases/latest/download}
+# Read from a pipe, $0 is the shell, and there is no folder of ours to look in.
+case ${0##*/} in
+  install.sh) HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) ;;
+  *) HERE= ;;
+esac
 PREFIX=${PREFIX:-${HOME:?}/.local}
 LIB=${PREFIX:?}/lib/${NAME:?}-toolkit
 BIN=${PREFIX:?}/bin/${NAME:?}
@@ -38,6 +45,24 @@ uninstall() {
   rmdir "${LIB:?}" 2>/dev/null || true
   say "$TITLE is removed. Your projects and the certificate are still in ~/.local/share/$NAME;"
   say "delete that folder yourself if you do not want them."
+}
+
+download() {
+  [ "$(uname -m)" = x86_64 ] ||
+    die "there is no ready-made program for $(uname -m) yet. Build it: https://github.com/EdgarBarrantes/hermaion#build-it-yourself"
+  has curl || die "curl is needed to download $TITLE"
+  has sha256sum || die "sha256sum is needed to check the download"
+  file=$NAME-linux-x86_64.tar.gz
+  TMP=$(mktemp -d)
+  trap 'rm -rf "${TMP:?}"' EXIT
+  trap 'exit 1' HUP INT TERM
+  say "Downloading $TITLE..."
+  for f in "$file" "$file.sha256"; do
+    curl -fsSL --retry 2 -o "$TMP/$f" "$RELEASE/$f" || die "could not download $RELEASE/$f"
+  done
+  (cd "$TMP" && sha256sum -c "$file.sha256" >/dev/null 2>&1) || die "the download is damaged: its checksum does not match. Nothing was installed"
+  tar -xzf "$TMP/$file" -C "$TMP"
+  BUILT=$TMP/$NAME-linux-x86_64/$NAME
 }
 
 build() {
@@ -121,16 +146,23 @@ package() {
   out=$NAME-linux-$(uname -m)
   tar -czf "$HERE/$out.tar.gz" --transform "s,^,$out/," \
     -C "$(dirname "$BUILT")" "$NAME" -C "$HERE" install.sh LICENSE
+  (cd "$HERE" && sha256sum "$out.tar.gz" > "$out.tar.gz.sha256")
   say "Made $HERE/$out.tar.gz. On the other computer: unpack it and run ./install.sh"
 }
 
-[ "$(uname -s)" = Linux ] || die "$TITLE runs on Linux only, for now"
-[ "$(id -u)" != 0 ] || die "run this as yourself, not as root: it installs into your home folder"
-case ${1:-} in
-  '') if [ -f "$HERE/$NAME" ]; then BUILT=$HERE/$NAME; else build; fi
-      "$BUILT" --version >/dev/null 2>&1 || die "$BUILT does not run on this computer: build from source instead"
-      install_it "$BUILT" ;;
-  --uninstall) uninstall ;;
-  --package) package ;;
-  *) sed -n '2,5s/^# \{0,1\}//p' "$0"; [ "$1" = --help ] || exit 2 ;;
-esac
+# In a function, called on the last line: a script cut short on its way does nothing.
+main() {
+  [ "$(uname -s)" = Linux ] || die "$TITLE runs on Linux only, for now"
+  [ "$(id -u)" != 0 ] || die "run this as yourself, not as root: it installs into your home folder"
+  case ${1:-} in
+    '') if [ -n "$HERE" ] && [ -f "$HERE/$NAME" ]; then BUILT=$HERE/$NAME
+        elif [ -n "$HERE" ] && [ -f "$HERE/Cargo.toml" ]; then build
+        else download; fi
+        "$BUILT" --version >/dev/null 2>&1 || die "the program does not run on this computer: its Linux is probably too old. Build it instead: https://github.com/EdgarBarrantes/hermaion#build-it-yourself"
+        install_it "$BUILT" ;;
+    --uninstall) uninstall ;;
+    --package) [ -n "$HERE" ] || die "run this from the project folder"; package ;;
+    *) say "Usage: install.sh [--uninstall | --package]"; [ "$1" = --help ] || exit 2 ;;
+  esac
+}
+main "$@"

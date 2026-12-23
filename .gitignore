@@ -2,3 +2,4 @@ target/
 ui/node_modules/
 ui/dist/
 /*-linux-*.tar.gz
+/*-linux-*.tar.gz.sha256
