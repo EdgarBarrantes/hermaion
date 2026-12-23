@@ -23,7 +23,7 @@
   const COLOURS: Highlight[] = ['red', 'orange', 'yellow', 'green', 'blue', 'purple'];
 
   let list: VirtualList | undefined = $state();
-  let stacked = $state(localStorage.getItem('hermes.stacked') === '1');
+  let stacked = $state(localStorage.getItem('hermaion.stacked') === '1');
   let searchBox: HTMLInputElement;
 
   view.shift = (rows) => list?.shift(rows);
@@ -207,7 +207,7 @@
     <span class="dim mono" data-testid="count" title={hist.unnarrowed ? 'The second number counts the hidden flows too.' : ''}>{count.toLocaleString()} of {hist.total.toLocaleString()}{hist.unnarrowed ? ' with hidden' : ''}{hist.marked.size ? `, ${hist.marked.size} marked` : ''}</span>
     {#if hist.more}<button class="btn" title="Sorting only covers loaded rows. This loads the rest, up to {limits.rows.toLocaleString()}: beyond that, scroll to the end for older ones." onclick={loadAll} disabled={hist.loading || count >= limits.rows}>Load all</button>{/if}
     {#if hist.slid}<button class="btn" title="Newer requests are not in memory. This goes back to them." onclick={reload}>Newest</button>{/if}
-    <button class="btn" onclick={() => { stacked = !stacked; localStorage.setItem('hermes.stacked', stacked ? '1' : '0'); }}>{stacked ? 'Side by side' : 'Stack messages'}</button>
+    <button class="btn" onclick={() => { stacked = !stacked; localStorage.setItem('hermaion.stacked', stacked ? '1' : '0'); }}>{stacked ? 'Side by side' : 'Stack messages'}</button>
     <button class="btn" onclick={clearAll}>Delete all</button>
   </div>
   {#if hiddenHosts.length}

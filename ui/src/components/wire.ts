@@ -342,7 +342,7 @@ const lineEnds = (ends: boolean, every: boolean) =>
 // The clipboard. Plain text cannot carry raw bytes, so a copy also puts the editor text itself
 // there, in a format of our own that a reload or a second window can read. It is JSON, which
 // writes the lone surrogates of raw bytes as escapes.
-const CLIP = 'application/x-hermes';
+const CLIP = 'application/x-hermaion';
 /** `line`: copied with nothing selected. `bytes`: from a view that shows the bytes as they are, not laid out again. */
 type Clip = { text: string; line: boolean; bytes: boolean };
 const plain = (text: string) => text.replace(/[\udc80-\udcff]/gu, '\ufffd');

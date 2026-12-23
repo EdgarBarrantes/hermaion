@@ -4,11 +4,11 @@
   let { id, dir = 'row', initial = 0.5, a, b }: { id: string; dir?: 'row' | 'column'; initial?: number; a: Snippet; b: Snippet } = $props();
 
   let el: HTMLDivElement;
-  let size = $state(untrack(() => Number(localStorage.getItem('hermes.split.' + id)) || initial));
+  let size = $state(untrack(() => Number(localStorage.getItem('hermaion.split.' + id)) || initial));
 
   function set(v: number) {
     size = Math.min(0.88, Math.max(0.12, v));
-    localStorage.setItem('hermes.split.' + id, size.toFixed(3));
+    localStorage.setItem('hermaion.split.' + id, size.toFixed(3));
   }
   function down(e: PointerEvent) {
     const handle = e.currentTarget as HTMLElement;

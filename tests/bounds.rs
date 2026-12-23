@@ -252,7 +252,7 @@ async fn a_stalled_disk_slows_only_what_is_recorded_in_bulk() {
     }
     env.get("/status").await;
     let heap = Heap::start();
-    let store = env.hermes.app.store.clone();
+    let store = env.hermaion.app.store.clone();
     let stall = tokio::spawn(async move {
         store
             .write(|_, _| {
@@ -304,7 +304,7 @@ async fn requests_wait_for_a_full_queue_and_none_is_lost() {
     let _one = ONE_AT_A_TIME.lock().await;
     let env = start().await;
     let web = http_upstream().await;
-    let store = env.hermes.app.store.clone();
+    let store = env.hermaion.app.store.clone();
     let stall = tokio::spawn(async move {
         store
             .write(|_, _| {
@@ -349,7 +349,7 @@ async fn requests_wait_for_a_full_queue_and_none_is_lost() {
     assert!(heap.peak() < 300, "peak +{} MiB", heap.peak());
     stall.await.unwrap().unwrap();
     // A count that saw every write.
-    let store = env.hermes.app.store.clone();
+    let store = env.hermaion.app.store.clone();
     store.write(|_, _| Ok(())).await.unwrap();
     let list = env.get("/flows?limit=1000").await;
     assert_eq!(list["total"], 160);
@@ -409,7 +409,7 @@ async fn compressed_messages_are_recorded_up_to_a_cap() {
 async fn a_used_up_allowance_cuts_what_inflates_most() {
     let _one = ONE_AT_A_TIME.lock().await;
     let env = start().await;
-    env.hermes.app.store.ws_excess.store(1 << 30, Relaxed);
+    env.hermaion.app.store.ws_excess.store(1 << 30, Relaxed);
     let bomb = deflated(&vec![0u8; 1 << 20]);
     let text: String = (0..300).map(|i| format!("{{\"row\":{i}}},")).collect();
     let frames = [
@@ -653,13 +653,13 @@ async fn a_slow_subscriber_is_told_to_reload() {
     let mut slow = subscribe(&env).await;
     let heap = Heap::start();
     for id in 0..20_000 {
-        let flow = hermes::model::Flow {
+        let flow = hermaion::model::Flow {
             id,
             path: "/".repeat(4000),
             ..Default::default()
         };
-        let event = hermes::events::Event::FlowNew { flow };
-        env.hermes.app.events.send(event);
+        let event = hermaion::events::Event::FlowNew { flow };
+        env.hermaion.app.events.send(event);
     }
     assert!(heap.peak() < 40, "peak +{} MiB", heap.peak());
     let code = timeout(Duration::from_secs(20), async {
@@ -761,7 +761,7 @@ async fn ten_thousand_small_flows() {
             r.unwrap();
         }
         let sent = t.elapsed();
-        let store = env.hermes.app.store.clone();
+        let store = env.hermaion.app.store.clone();
         store.write(|_, _| Ok(())).await.unwrap();
         println!(
             "10,000 flows: answered in {sent:?}, stored after {:?}, peak +{} MiB",

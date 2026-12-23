@@ -12,7 +12,7 @@ use axum::routing::any;
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use common::*;
 use futures_util::StreamExt;
-use hermes::actions::{self, ActionError, AttackSpec, Origin, SendRequest};
+use hermaion::actions::{self, ActionError, AttackSpec, Origin, SendRequest};
 use reqwest::Method;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -29,7 +29,7 @@ async fn refuse(env: &Env, method: Method, path: &str, body: Value) -> (u16, Str
         .build()
         .unwrap()
         .request(method, env.url(path))
-        .header("X-Hermes", "1")
+        .header("X-Hermaion", "1")
         .header("content-type", "application/json")
         .body(body.to_string())
         .send()
@@ -121,7 +121,7 @@ async fn failed_and_cancelled_sends_are_recorded() {
     let req: SendRequest = serde_json::from_value(json!({"target": to, "raw_b64": raw})).unwrap();
     let gone = tokio::time::timeout(
         Duration::from_millis(200),
-        actions::send(&env.hermes.app, req, Origin::Ui),
+        actions::send(&env.hermaion.app, req, Origin::Ui),
     );
     assert!(gone.await.is_err());
     let last = env.get("/flows?limit=1").await["flows"][0].clone();
@@ -250,7 +250,7 @@ async fn bad_targets_and_own_listeners_are_refused() {
 #[tokio::test]
 async fn mcp_sends_stay_in_scope() {
     let env = start().await;
-    let app = &env.hermes.app;
+    let app = &env.hermaion.app;
     let (addr, mut seen) = raw_upstream("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
     let send = |raw: &str| {
         let req: SendRequest =
@@ -624,8 +624,8 @@ async fn restart_shows_unfinished_attacks_as_stopped() {
     env.post(&format!("/intruder/attacks/{paused}/pause"), json!({}))
         .await;
     tokio::time::sleep(Duration::from_millis(150)).await;
-    let Env { hermes, dir, .. } = env;
-    hermes.shutdown().await;
+    let Env { hermaion, dir, .. } = env;
+    hermaion.shutdown().await;
     let env = start_in(dir).await;
     let list = env.get("/intruder/attacks").await;
     for (i, id) in [running, paused].iter().enumerate() {
@@ -717,12 +717,12 @@ async fn decoded_is_truthful() {
 #[tokio::test]
 async fn browser_arguments() {
     let env = start().await;
-    let app = &env.hermes.app;
+    let app = &env.hermaion.app;
     let text = |args: Vec<std::ffi::OsString>| -> Vec<String> {
         args.into_iter().map(|a| a.into_string().unwrap()).collect()
     };
     let dir = std::path::Path::new("/data/browser");
-    let args = text(hermes::browser::proxied_args(
+    let args = text(hermaion::browser::proxied_args(
         dir,
         "0.0.0.0:9".parse().unwrap(),
         &app.ca.spki_sha256,
@@ -755,7 +755,7 @@ async fn browser_arguments() {
     );
     // Base64 of 32 bytes.
     assert_eq!(app.ca.spki_sha256.len(), 44);
-    let ui = text(hermes::browser::ui_args(dir, "http://127.0.0.1:1/"));
+    let ui = text(hermaion::browser::ui_args(dir, "http://127.0.0.1:1/"));
     assert!(ui.contains(&"--app=http://127.0.0.1:1/".to_string()));
     assert!(ui.contains(&"--no-proxy-server".to_string()));
     // Nothing between that window and the internet: it needs them even more.
@@ -773,7 +773,7 @@ async fn browser_arguments() {
         (Some("/bin/false"), "is there a display"),
         (Some("/etc/hostname"), "could not be started"),
     ] {
-        let e = hermes::browser::launch_program(app, program.map(Into::into), None)
+        let e = hermaion::browser::launch_program(app, program.map(Into::into), None)
             .await
             .unwrap_err();
         assert!(!matches!(e, ActionError::Internal(_)), "{e:?}");
@@ -1080,7 +1080,7 @@ async fn inside_the_namespace() {
     // A name that is out of scope is not even looked up for a model.
     env.put("/scope", json!({"include": [{"host": "lab.test"}]}))
         .await;
-    let app = &env.hermes.app;
+    let app = &env.hermaion.app;
     let send: SendRequest =
         serde_json::from_value(json!({"target": to("secret.test"), "raw_b64": raw})).unwrap();
     let e = actions::send(app, send, Origin::Mcp).await.unwrap_err();
@@ -1183,8 +1183,8 @@ async fn an_old_attack_can_be_opened_and_repeated() {
     finished(&env, id.as_u64().unwrap()).await;
     let first = [seen.recv().await.unwrap(), seen.recv().await.unwrap()];
 
-    let Env { hermes, dir, .. } = env;
-    hermes.shutdown().await;
+    let Env { hermaion, dir, .. } = env;
+    hermaion.shutdown().await;
     let env = start_in(dir).await;
     let opened = env.get(&format!("/intruder/attacks/{id}")).await;
     assert_eq!(opened["attack"]["state"], "done");
@@ -1219,7 +1219,7 @@ async fn an_old_attack_can_be_opened_and_repeated() {
     assert!(note.contains("5 MiB"), "{note}");
 
     // An attack from before setups were kept, and one that is gone.
-    let app = &env.hermes.app;
+    let app = &env.hermaion.app;
     app.store
         .write(|c, _| Ok(c.execute("DELETE FROM attack_setups WHERE attack_id = 1", [])?))
         .await

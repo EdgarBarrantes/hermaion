@@ -25,7 +25,7 @@ export const shopRoutes = [
 <table><tr><th>Exercise</th><th>Where</th><th>Weakness</th><th>OWASP</th><th>Hint</th></tr>
 ${EXERCISES.map((e) => `<tr id="${e.id}"><td>${progress.has(e.id) ? '&#10003; ' : ''}${esc(e.title)}</td><td><a href="${esc(e.url)}">${esc(e.url)}</a></td><td>${esc(e.class)}</td><td><a href="/learn/${e.owasp}">${e.owasp}</a></td><td>${esc(e.hint)}</td></tr>`).join('\n')}
 </table>`)],
-  ['GET', '/__lab', (ctx) => json(ctx, 200, { name: 'hermes-lab', exercises: EXERCISES })],
+  ['GET', '/__lab', (ctx) => json(ctx, 200, { name: 'hermaion-lab', exercises: EXERCISES })],
   ['GET', '/__progress', (ctx) => json(ctx, 200, { solved: [...progress], total: EXERCISES.length })],
   ['POST', '/__reset', (ctx) => { reset(); json(ctx, 200, { ok: true }); }],
 

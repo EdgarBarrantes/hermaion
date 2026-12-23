@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use futures_util::StreamExt;
-use hermes::model::{Flow, MsgKind, StoredMessage};
+use hermaion::model::{Flow, MsgKind, StoredMessage};
 use reqwest::Method;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -97,7 +97,7 @@ async fn large_bodies() -> SocketAddr {
 #[ignore = "run by large_responses_share_a_memory_budget"]
 fn clients() {
     let get = |name: &str| std::env::var(name).unwrap().parse::<SocketAddr>().unwrap();
-    let (proxy, up) = (get("HERMES_TEST_PROXY"), get("HERMES_TEST_UP"));
+    let (proxy, up) = (get("HERMAION_TEST_PROXY"), get("HERMAION_TEST_UP"));
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         let mut set = tokio::task::JoinSet::new();
@@ -141,8 +141,8 @@ async fn large_responses_share_a_memory_budget() {
     let t = Instant::now();
     let status = tokio::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "clients", "--ignored", "--nocapture"])
-        .env("HERMES_TEST_PROXY", env.proxy.to_string())
-        .env("HERMES_TEST_UP", up.to_string())
+        .env("HERMAION_TEST_PROXY", env.proxy.to_string())
+        .env("HERMAION_TEST_UP", up.to_string())
         .status()
         .await
         .unwrap();
@@ -155,7 +155,7 @@ async fn large_responses_share_a_memory_budget() {
         status.success(),
         "a client did not get what the server sent"
     );
-    let store = env.hermes.app.store.clone();
+    let store = env.hermaion.app.store.clone();
     store.write(|_, _| Ok(())).await.unwrap();
     let rows: Vec<(u64, u64, bool, u64, Option<String>)> = store
         .read(|c| {
@@ -185,7 +185,7 @@ async fn large_responses_share_a_memory_budget() {
         assert_eq!(noted, *truncated, "flow {id}: {error:?}");
         assert!(*stored > 0, "flow {id} kept nothing of its start");
     }
-    assert_eq!(env.hermes.app.budget.used(), 0);
+    assert_eq!(env.hermaion.app.budget.used(), 0);
 }
 
 fn message(body: usize) -> StoredMessage {
@@ -198,7 +198,7 @@ fn message(body: usize) -> StoredMessage {
 
 /// `n` flows as the proxy records them, with a response body each.
 fn record(env: &Env, n: usize, body: usize) {
-    let store = &env.hermes.app.store;
+    let store = &env.hermaion.app.store;
     for _ in 0..n {
         let id = store.new_flow_id();
         store.insert_flow(Flow {
@@ -227,15 +227,15 @@ async fn scope_and_delete_overtake_a_full_queue() {
     let env = start().await;
     let scope = json!({"include": [{"host": "bulk.test"}], "exclude": []});
     record(&env, 1000, 200 << 10);
-    let queued = env.hermes.app.store.queued() / MB;
+    let queued = env.hermaion.app.store.queued() / MB;
     let t = Instant::now();
     env.put("/scope", scope).await;
     let scoped = t.elapsed();
-    let left = env.hermes.app.store.queued() / MB;
+    let left = env.hermaion.app.store.queued() / MB;
     println!("PUT /scope: {scoped:?}, {queued} MiB queued before, {left} after");
     assert!(left > 0, "the scope waited for the queue");
     record(&env, 1, 10);
-    env.hermes.app.store.write(|_, _| Ok(())).await.unwrap();
+    env.hermaion.app.store.write(|_, _| Ok(())).await.unwrap();
     let list = env.get("/flows?scope_only=1&limit=1").await;
     assert_eq!(list["total"], 1001);
 
@@ -245,27 +245,27 @@ async fn scope_and_delete_overtake_a_full_queue() {
         .api(Method::DELETE, "/flows", Some(json!({"ids": [5, 2001]})))
         .await;
     assert_eq!(deleted["deleted"], 1);
-    assert!(env.hermes.app.store.queued() > 0);
-    env.hermes.app.store.write(|_, _| Ok(())).await.unwrap();
+    assert!(env.hermaion.app.store.queued() > 0);
+    env.hermaion.app.store.write(|_, _| Ok(())).await.unwrap();
     assert_eq!(env.get("/flows?limit=1").await["total"], 1999);
 
     record(&env, 1000, 200 << 10);
-    let queued = env.hermes.app.store.queued() / MB;
+    let queued = env.hermaion.app.store.queued() / MB;
     let (mut events, _) = tokio_tungstenite::connect_async(format!("ws://{}/api/events", env.app))
         .await
         .unwrap();
     let t = Instant::now();
     env.api(Method::DELETE, "/flows", None).await;
     let cleared = t.elapsed();
-    let left = env.hermes.app.store.queued() / MB;
+    let left = env.hermaion.app.store.queued() / MB;
     println!("DELETE /flows: {cleared:?}, {queued} MiB queued before, {left} after");
     assert!(left > 0, "the deletion waited for the queue");
     // What is recorded from now on stays.
     record(&env, 3, 10);
-    env.hermes.app.store.write(|_, _| Ok(())).await.unwrap();
+    env.hermaion.app.store.write(|_, _| Ok(())).await.unwrap();
     assert_eq!(env.get("/flows").await["total"], 3);
     let bodies: u64 = env
-        .hermes
+        .hermaion
         .app
         .store
         .read(|c| Ok(c.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))?))
@@ -376,12 +376,12 @@ async fn a_full_project_stops_storing_bodies() {
 /// WebSocket messages of a full project are listed with their length and without content.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_full_project_counts_websocket_messages_only() {
-    use hermes::store::WsRow;
+    use hermaion::store::WsRow;
     let _one = ONE_AT_A_TIME.lock().await;
     let env = start().await;
     env.put("/settings", json!({"max_project_mb": 1})).await;
     record(&env, 1, 2 * MB);
-    let store = &env.hermes.app.store;
+    let store = &env.hermaion.app.store;
     let row = |opcode, data: &[u8]| WsRow {
         ts: 1,
         outgoing: true,
@@ -392,7 +392,7 @@ async fn a_full_project_counts_websocket_messages_only() {
     store
         .record_ws(
             1,
-            vec![row("text", b"hello"), row("notice", b"said by Hermes")],
+            vec![row("text", b"hello"), row("notice", b"said by Hermaion")],
         )
         .await;
     let page = env.get("/flows/1/ws").await;

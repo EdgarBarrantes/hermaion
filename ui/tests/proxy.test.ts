@@ -8,10 +8,10 @@ import WebSocket, { WebSocketServer } from 'ws';
 const seen: (string | undefined)[] = [];
 let origin = '';
 let backendPort = 0;
-// Like the real backend: only its own Origin, when one is sent, and X-Hermes on every REST request.
+// Like the real backend: only its own Origin, when one is sent, and X-Hermaion on every REST request.
 const own = (req: IncomingMessage) => (seen.push(req.headers.origin), req.headers.origin === undefined || req.headers.origin === `http://127.0.0.1:${backendPort}`);
 const backend = createHttp((req, res) => {
-  res.statusCode = own(req) && req.headers['x-hermes'] === '1' ? 200 : 403;
+  res.statusCode = own(req) && req.headers['x-hermaion'] === '1' ? 200 : 403;
   res.end('{}');
 });
 const wss = new WebSocketServer({ noServer: true });
@@ -24,7 +24,7 @@ let vite: Awaited<ReturnType<typeof createServer>>;
 beforeAll(async () => {
   await new Promise<void>((r) => backend.listen(0, '127.0.0.1', r));
   backendPort = (backend.address() as AddressInfo).port;
-  process.env.HERMES_APP = `127.0.0.1:${backendPort}`;
+  process.env.HERMAION_APP = `127.0.0.1:${backendPort}`;
   delete process.env.VITE_MOCK;
   vite = await createServer({ configFile: new URL('../vite.config.ts', import.meta.url).pathname, root: new URL('..', import.meta.url).pathname, logLevel: 'silent', server: { port: 0, hmr: false } });
   await vite.listen();
@@ -63,8 +63,8 @@ describe('dev proxy', () => {
     const status = async (headers: Record<string, string>, method = 'GET') => (await fetch(origin + '/api/status', { method, headers })).status;
     expect(await status({ origin: 'http://evil.example' })).toBe(403);
     expect(await status({ origin: 'http://evil.example' }, 'POST')).toBe(403);
-    expect(await status({ origin, 'x-hermes': '1' }, 'POST')).toBe(200);
-    expect(await status({ 'x-hermes': '1' })).toBe(200);
+    expect(await status({ origin, 'x-hermaion': '1' }, 'POST')).toBe(200);
+    expect(await status({ 'x-hermaion': '1' })).toBe(200);
     expect(await status({})).toBe(403);
   });
 });

@@ -348,7 +348,7 @@ async fn replace_rules_on_all_targets() {
     // Invalid patterns are refused.
     let bad = reqwest::Client::new()
         .put(env.url("/rules"))
-        .header("X-Hermes", "1")
+        .header("X-Hermaion", "1")
         .header("content-type", "application/json")
         .body(r#"[{"target":"request_head","is_regex":true,"find":"("}]"#)
         .send()
@@ -380,7 +380,7 @@ async fn app_listener_refuses_web_pages() {
                 &ask(
                     "GET",
                     "/api/status",
-                    format!("Host: {host}\r\nX-Hermes: 1\r\n")
+                    format!("Host: {host}\r\nX-Hermaion: 1\r\n")
                 )
                 .await
             ),
@@ -410,7 +410,7 @@ async fn app_listener_refuses_web_pages() {
     let r = ask(
         "GET",
         "/api/flows",
-        format!("{ours}Origin: http://localhost:{port}\r\nX-Hermes: 1\r\n"),
+        format!("{ours}Origin: http://localhost:{port}\r\nX-Hermaion: 1\r\n"),
     )
     .await;
     assert_eq!(status(&r), 200);
@@ -425,22 +425,22 @@ async fn app_listener_refuses_web_pages() {
         403
     );
     assert_eq!(
-        status(&ask("DELETE", "/api/flows", format!("{ours}X-Hermes: 1\r\n")).await),
+        status(&ask("DELETE", "/api/flows", format!("{ours}X-Hermaion: 1\r\n")).await),
         200
     );
     assert_eq!(status(&ask("POST", "/api/send", ours.clone()).await), 403);
     // Past the guard, and refused only for having no JSON body.
     assert_eq!(
-        status(&ask("POST", "/api/send", format!("{ours}X-Hermes: 1\r\n")).await),
+        status(&ask("POST", "/api/send", format!("{ours}X-Hermaion: 1\r\n")).await),
         415
     );
     assert_eq!(status(&ask("POST", "/mcp", ours.clone()).await), 415);
     assert_eq!(
-        status(&ask("GET", "/api/nothing", format!("{ours}X-Hermes: 1\r\n")).await),
+        status(&ask("GET", "/api/nothing", format!("{ours}X-Hermaion: 1\r\n")).await),
         404
     );
     assert_eq!(status(&ask("GET", "/", ours.clone()).await), 200);
-    // Every active route has the same defence: foreign Host, foreign Origin, missing X-Hermes.
+    // Every active route has the same defence: foreign Host, foreign Origin, missing X-Hermaion.
     for (method, path) in [
         ("POST", "/api/send"),
         ("PUT", "/api/repeater/tabs"),
@@ -452,8 +452,8 @@ async fn app_listener_refuses_web_pages() {
         ("POST", "/api/browser/launch"),
     ] {
         for headers in [
-            format!("Host: evil.test:{port}\r\nX-Hermes: 1\r\n"),
-            format!("{ours}Origin: http://evil.test\r\nX-Hermes: 1\r\n"),
+            format!("Host: evil.test:{port}\r\nX-Hermaion: 1\r\n"),
+            format!("{ours}Origin: http://evil.test\r\nX-Hermaion: 1\r\n"),
             ours.clone(),
         ] {
             assert_eq!(
@@ -571,10 +571,10 @@ async fn ca_and_history_persist_with_private_permissions() {
     assert_eq!(mode("projects"), 0o700);
     let fingerprint = env.get("/status").await["ca_sha256"].clone();
 
-    let Env { hermes, dir, .. } = env;
-    hermes.shutdown().await;
+    let Env { hermaion, dir, .. } = env;
+    hermaion.shutdown().await;
     let any = "127.0.0.1:0".parse().unwrap();
-    let again = hermes::Hermes::start(hermes::Config {
+    let again = hermaion::Hermaion::start(hermaion::Config {
         project: "test".into(),
         data_dir: dir.path().into(),
         proxy_addr: any,

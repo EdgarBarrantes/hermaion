@@ -144,7 +144,7 @@ describe('lost events', () => {
   it.each([['closed with 4009', false], ['refused at the handshake', true]])('a socket %s says there are too many windows, and waits', async (_, refuse) => {
     await live();
     await mock('full', { on: true, refuse });
-    await footer().getByText(/too many Hermes windows open/).waitFor({ timeout: 15_000 });
+    await footer().getByText(/too many Hermaion windows open/).waitFor({ timeout: 15_000 });
     asked = [];
     await sleep(3000);
     // It asks again after ten seconds, not in a hurry.
@@ -163,7 +163,7 @@ describe('WebSocket frames', () => {
     await t.page.locator(`[data-id="${flow.id}"]`).click();
     const frames = t.page.locator('[aria-label="Frames"] .tr');
     await frames.first().waitFor();
-    await t.page.locator('[aria-label="Frames"] .notice', { hasText: 'Hermes: recording stopped' }).waitFor();
+    await t.page.locator('[aria-label="Frames"] .notice', { hasText: 'Hermaion: recording stopped' }).waitFor();
     await frames.filter({ hasText: 'recorded in part' }).locator('b', { hasText: 'cut' }).waitFor();
     await frames.filter({ hasText: 'recorded in part' }).click();
     await t.page.getByText(/Cut: the frame was 3,000,000 bytes and only the first 20,017 were recorded/).waitFor();

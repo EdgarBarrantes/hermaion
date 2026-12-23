@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
-use hermes::lab;
+use hermaion::lab;
 
 fn get(port: u16, path: &str) -> String {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -55,14 +55,14 @@ async fn says_what_to_install() {
     lab::check_node("node").await.unwrap();
 }
 
-/// `hermes learn` as a user runs it, without a display: no browser opens, and that is no error.
+/// `hermaion learn` as a user runs it, without a display: no browser opens, and that is no error.
 #[test]
 fn learn_starts_everything_and_ends_it() {
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
     for signal in ["TERM", "HUP", "KILL"] {
         let dir = tempfile::tempdir().unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_hermes"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_hermaion"))
             .args(["learn", "--no-browser", "--proxy-addr=127.0.0.1:0"])
             .args(["--app-addr=127.0.0.1:0", "--data-dir"])
             .arg(dir.path())
@@ -97,7 +97,7 @@ fn nohup_still_works() {
     let dir = tempfile::tempdir().unwrap();
     let mut child = Command::new("sh")
         .args(["-c", "trap '' HUP; exec \"$@\"", "sh"])
-        .arg(env!("CARGO_BIN_EXE_hermes"))
+        .arg(env!("CARGO_BIN_EXE_hermaion"))
         .args(["--proxy-addr=127.0.0.1:0", "--app-addr=127.0.0.1:0"])
         .arg("--data-dir")
         .arg(dir.path())

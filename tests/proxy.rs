@@ -440,7 +440,7 @@ async fn only_a_rejected_certificate_asks_about_the_ca() {
     let up = https_upstream(false).await;
     let config = |roots: rustls::RootCertStore| {
         let builder =
-            rustls::ClientConfig::builder_with_provider(hermes::proxy::upstream::crypto());
+            rustls::ClientConfig::builder_with_provider(hermaion::proxy::upstream::crypto());
         std::sync::Arc::new(
             builder
                 .with_safe_default_protocol_versions()
@@ -503,7 +503,7 @@ async fn only_a_rejected_certificate_asks_about_the_ca() {
     let f = error(1).await;
     assert_eq!(f["method"], "CONNECT");
     let text = f["error"].as_str().unwrap();
-    assert!(text.contains("is the Hermes CA trusted?"), "{text}");
+    assert!(text.contains("is the Hermaion CA trusted?"), "{text}");
 
     // Another complaint (handshake_failure) is a failure with another reason.
     let mut tcp = env.tunnel(up).await;

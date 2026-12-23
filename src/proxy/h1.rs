@@ -2,22 +2,22 @@
 //!
 //! # Where a message ends: the framing rule
 //!
-//! Hermes forwards heads byte for byte and bodies re-framed (chunks are decoded and written
+//! Hermaion forwards heads byte for byte and bodies re-framed (chunks are decoded and written
 //! again), so its own reading of where a message ends decides which bytes belong to which
-//! request. Hermes' view of that must never differ from what a peer makes of the bytes it
+//! request. Hermaion's view of that must never differ from what a peer makes of the bytes it
 //! forwards. Three things follow.
 //!
 //! 1. **One reading, the most lenient.** The framing headers are looked for the way the
 //!    most forgiving peer would (`head::scan`): a line ends at CRLF, at a bare LF and at a
 //!    bare CR, a name may have whitespace or control bytes around it, a folded line counts
-//!    as a header. So no peer sees a `Content-Length` or a `chunked` that Hermes missed.
+//!    as a header. So no peer sees a `Content-Length` or a `chunked` that Hermaion missed.
 //!
 //! 2. **Odd is forwarded unchanged and nothing is reused after it.** Odd means: anything
 //!    `scan` flags (bare LF or CR, folded line, name not directly before its colon, line
 //!    without a colon), a `Transfer-Encoding` that is not the one word `chunked`, or a
 //!    `Transfer-Encoding` beside a `Content-Length`.
 //!    - An odd request goes to the server as it came, because sending odd requests is what
-//!      a testing proxy is for. Hermes takes `chunked` over a length and a length over
+//!      a testing proxy is for. Hermaion takes `chunked` over a length and a length over
 //!      nothing, reads one response, then closes the server connection and the client
 //!      connection. Whatever the server made of the rest is never taken for the answer to
 //!      a later request.
@@ -28,19 +28,19 @@
 //!    - A response read until the server closes always ends the client connection.
 //!
 //! 3. **Refused when no reading is safe, with an answer and a flow that carries the error.**
-//!    - A length Hermes cannot read (`+5`, `0x5`, `5, 5`, two that differ): 400 for a
+//!    - A length Hermaion cannot read (`+5`, `0x5`, `5, 5`, two that differ): 400 for a
 //!      request, 502 for a response.
 //!    - A chunked body that is not well formed (size not plain hex, chunk data not followed
 //!      by CRLF, a bare LF): 400 for a request, a failed flow and a closed connection for a
-//!      response. Hermes decodes chunks, so it cannot pass malformed ones on unchanged, and
+//!      response. Hermaion decodes chunks, so it cannot pass malformed ones on unchanged, and
 //!      guessing would drop or invent bytes.
 //!    - A response with a length beside a `chunked` that not every client reads as chunked
 //!      (listed with other codings, on several lines, or in a head with odd lines): 502. One
-//!      client would stop at the length while Hermes is still relaying chunks.
+//!      client would stop at the length while Hermaion is still relaying chunks.
 //!    - A 101 to a request that asked for no upgrade: 502.
 //!
 //! A message edited in Intercept is written exactly as given, with no transfer coding
-//! applied, whatever its head says. Hermes still reads it the lenient way to decide what
+//! applied, whatever its head says. Hermaion still reads it the lenient way to decide what
 //! happens next: unless it is plainly framed (clean head, body exactly as long as the head
 //! says), the connection it was written to is closed after the exchange.
 //!
@@ -342,7 +342,7 @@ pub async fn serve(
             reply(
                 &mut cw,
                 "400 Bad Request",
-                "this is the Hermes proxy port: configure it as an HTTP proxy, the UI is on the app port",
+                "this is the Hermaion proxy port: configure it as an HTTP proxy, the UI is on the app port",
                 true,
             )
             .await?;
@@ -465,18 +465,18 @@ fn parse_absolute(target: &str) -> Option<(String, String, u16, String)> {
     Some((scheme.into(), host, port, path))
 }
 
-/// A response made by Hermes itself.
+/// A response made by Hermaion itself.
 pub async fn reply(
     w: &mut ClientWriter,
     status: &str,
     message: &str,
     close: bool,
 ) -> io::Result<()> {
-    let body = format!("Hermes: {message}\n");
+    let body = format!("Hermaion: {message}\n");
     let close = if close { "Connection: close\r\n" } else { "" };
     w.write_all(
         format!(
-            "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n{close}X-Hermes-Error: 1\r\n\r\n{body}",
+            "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n{close}X-Hermaion-Error: 1\r\n\r\n{body}",
             body.len()
         )
         .as_bytes(),
@@ -909,7 +909,7 @@ async fn download(
         out.framing == framing
     };
     // The client connection carries another request only when the client must have seen
-    // this response end exactly where Hermes ended it. A body read until the server closed
+    // this response end exactly where Hermaion ended it. A body read until the server closed
     // never qualifies, whatever its head says.
     let keep_client = whole && !close && !out.ambiguous && framing != Framing::UntilClose;
     Ok(Done::Response {
@@ -981,7 +981,7 @@ async fn exchange(
         return Ok(keep_alive);
     };
     // How the body goes out, and whether the server can only have read the request the way
-    // Hermes did. If not, its connection is closed after this exchange.
+    // Hermaion did. If not, its connection is closed after this exchange.
     let (chunked, plain) = if ex.request_as_given {
         let body = held.as_deref().unwrap_or_default();
         (false, request_is_plain(&h, body))

@@ -63,7 +63,7 @@ impl From<anyhow::Error> for ApiError {
         tracing::error!("API: {e:#}");
         ApiError(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "internal error, the details are in the log of Hermes".into(),
+            "internal error, the details are in the log of Hermaion".into(),
         )
     }
 }
@@ -257,7 +257,7 @@ async fn ca_pem(State(app): State<AppState>) -> impl IntoResponse {
             (header::CONTENT_TYPE, "application/x-pem-file"),
             (
                 header::CONTENT_DISPOSITION,
-                "attachment; filename=\"hermes-ca.pem\"",
+                "attachment; filename=\"hermaion-ca.pem\"",
             ),
         ],
         app.ca.cert_pem.clone(),
@@ -270,7 +270,7 @@ async fn ca_der(State(app): State<AppState>) -> impl IntoResponse {
             (header::CONTENT_TYPE, "application/x-x509-ca-cert"),
             (
                 header::CONTENT_DISPOSITION,
-                "attachment; filename=\"hermes-ca.der\"",
+                "attachment; filename=\"hermaion-ca.der\"",
             ),
         ],
         app.ca.cert_der.to_vec(),

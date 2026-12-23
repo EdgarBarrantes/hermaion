@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use hermes_sender::{AttackMode, ErrorKind, Exchange, SendError, SendOptions};
+use hermaion_sender::{AttackMode, ErrorKind, Exchange, SendError, SendOptions};
 use serde::Deserialize;
 
 use crate::app::App;
@@ -28,7 +28,7 @@ pub enum Origin {
 pub enum ActionError {
     /// The request makes no sense as given.
     Invalid(String),
-    /// Understood, and not allowed: out of scope, or Hermes itself.
+    /// Understood, and not allowed: out of scope, or Hermaion itself.
     Refused(String),
     NotFound(String),
     /// Not possible in the current state.
@@ -151,7 +151,7 @@ pub async fn send(app: &App, req: SendRequest, origin: Origin) -> Result<FlowDet
         ..base_options(app, &settings, checked.as_ref().ok(), settings.max_body())
     };
     let planned = if req.update_content_length {
-        hermes_sender::update_content_length(&raw)
+        hermaion_sender::update_content_length(&raw)
     } else {
         raw.clone()
     };
@@ -170,7 +170,7 @@ pub async fn send(app: &App, req: SendRequest, origin: Origin) -> Result<FlowDet
         started: Instant::now(),
     };
     let outcome = match checked {
-        Ok(_) => hermes_sender::send(&sender_target(&target), &raw, &options).await,
+        Ok(_) => hermaion_sender::send(&sender_target(&target), &raw, &options).await,
         // Never handed to the sender, which would look the name up again, unchecked.
         Err(message) => Err(SendError {
             kind: ErrorKind::Dns,
@@ -263,7 +263,7 @@ pub(crate) fn decode_b64(field: &str, text: &str) -> Result<Vec<u8>, ActionError
 }
 
 /// The user's settings, and the addresses found by the check. Without those nothing may be sent.
-/// The Hermes CA is deliberately not trusted.
+/// The Hermaion CA is deliberately not trusted.
 pub(crate) fn base_options(
     app: &App,
     settings: &Settings,
@@ -284,13 +284,13 @@ pub(crate) fn base_options(
 }
 
 /// `target` has been through [`gate::check_target`].
-pub(crate) fn sender_target(target: &Target) -> hermes_sender::Target {
+pub(crate) fn sender_target(target: &Target) -> hermaion_sender::Target {
     let scheme = if target.scheme == "https" {
-        hermes_sender::Scheme::Https
+        hermaion_sender::Scheme::Https
     } else {
-        hermes_sender::Scheme::Http
+        hermaion_sender::Scheme::Http
     };
-    hermes_sender::Target::new(scheme, target.host.clone(), target.port)
+    hermaion_sender::Target::new(scheme, target.host.clone(), target.port)
 }
 
 pub(crate) fn new_flow(app: &App, source: &str, target: &Target, request: &[u8]) -> Flow {
@@ -301,7 +301,7 @@ pub(crate) fn new_flow(app: &App, source: &str, target: &Target, request: &[u8])
         scheme: target.scheme.clone(),
         host: target.host.clone(),
         port: target.port,
-        req_len: hermes_sender::split_message(request).1.len() as u64,
+        req_len: hermaion_sender::split_message(request).1.len() as u64,
         ..Flow::default()
     };
     read_request_line(&mut flow, request);
@@ -312,7 +312,7 @@ pub(crate) fn new_flow(app: &App, source: &str, target: &Target, request: &[u8])
 }
 
 pub(crate) fn stored(raw: &[u8], cap: usize) -> StoredMessage {
-    let (head, body) = hermes_sender::split_message(raw);
+    let (head, body) = hermaion_sender::split_message(raw);
     StoredMessage {
         head: head.to_vec(),
         body: body[..body.len().min(cap)].to_vec(),
@@ -356,7 +356,7 @@ pub(crate) fn finish_flow(
     // Empty when the connection was never made: the planned request stays then.
     let request = (!ex.request.is_empty()).then(|| {
         read_request_line(flow, &ex.request);
-        flow.req_len = hermes_sender::split_message(&ex.request).1.len() as u64;
+        flow.req_len = hermaion_sender::split_message(&ex.request).1.len() as u64;
         stored(&ex.request, cap)
     });
     let response = (!ex.head.is_empty()).then(|| {

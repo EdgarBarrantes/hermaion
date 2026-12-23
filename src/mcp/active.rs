@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use hermes_sender::AttackMode;
+use hermaion_sender::AttackMode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

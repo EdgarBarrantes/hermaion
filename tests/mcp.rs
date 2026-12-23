@@ -35,7 +35,7 @@ fn http() -> reqwest::Client {
     reqwest::Client::builder().no_proxy().build().unwrap()
 }
 
-/// POST to `/mcp` as a legacy client does: no `X-Hermes`, no `Origin`.
+/// POST to `/mcp` as a legacy client does: no `X-Hermaion`, no `Origin`.
 async fn post(env: &Env, body: &str, headers: &[(&str, &str)]) -> (StatusCode, Value) {
     let mut req = http()
         .post(format!("http://{}/mcp", env.app))
@@ -139,7 +139,7 @@ async fn handshake_listing_and_protocol_errors() {
         )
         .await;
         assert_eq!(reply["result"]["protocolVersion"], given);
-        assert_eq!(reply["result"]["serverInfo"]["name"], "hermes");
+        assert_eq!(reply["result"]["serverInfo"]["name"], "hermaion");
         assert!(reply["result"]["capabilities"]["tools"].is_object());
     }
     let (status, reply) = post(
@@ -489,7 +489,7 @@ async fn web_socket_messages() {
 #[tokio::test]
 async fn scope_tools() {
     let env = start().await;
-    let mut events = env.hermes.app.events.subscribe();
+    let mut events = env.hermaion.app.events.subscribe();
     let changed = ok(
         &env,
         "set_scope",
@@ -503,7 +503,7 @@ async fn scope_tools() {
     assert!(changed.contains(r#""host":"127.0.0.1""#));
     assert!(matches!(
         *events.recv().await.unwrap(),
-        hermes::events::Event::ScopeChanged
+        hermaion::events::Event::ScopeChanged
     ));
     ok(
         &env,
@@ -764,7 +764,7 @@ async fn sending_is_held_to_the_scope() {
     );
     assert_eq!(env.get("/flows/1").await["source"], "mcp");
 
-    // Hermes never sends to itself, in scope or not.
+    // Hermaion never sends to itself, in scope or not.
     let own = json!({"target": format!("http://{}", env.app),
                      "raw": "GET /api/status HTTP/1.1\nHost: 127.0.0.1\n\n"});
     assert!(err(&env, "send_request", own).await.contains("itself"));
@@ -797,7 +797,7 @@ async fn sending_is_held_to_the_scope() {
 #[tokio::test]
 async fn stdio_bridge() {
     let env = start().await;
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_hermes"))
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_hermaion"))
         .args(["mcp", "--app-addr", &env.app.to_string()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -844,13 +844,13 @@ async fn stdio_bridge() {
 }
 
 #[tokio::test]
-async fn stdio_bridge_without_hermes() {
+async fn stdio_bridge_without_hermaion() {
     // A port that was free a moment ago.
     let addr = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap();
-    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hermes"))
+    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_hermaion"))
         .args(["mcp", "--app-addr", &addr.to_string()])
         .stdin(Stdio::null())
         .output()
@@ -859,7 +859,7 @@ async fn stdio_bridge_without_hermes() {
     assert!(!out.status.success());
     assert!(out.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("no Hermes is running at"), "{stderr}");
+    assert!(stderr.contains("no Hermaion is running at"), "{stderr}");
 }
 
 #[tokio::test]
@@ -902,11 +902,11 @@ async fn no_spelling_leaves_the_scope() {
 /// A body search over MCP waits its turn like one from the UI.
 #[tokio::test(flavor = "multi_thread")]
 async fn body_searches_queue_with_those_of_the_ui() {
-    use hermes::model::{Flow, MsgKind, StoredMessage};
+    use hermaion::model::{Flow, MsgKind, StoredMessage};
     use std::io::Read;
 
     let env = start().await;
-    let store = &env.hermes.app.store;
+    let store = &env.hermaion.app.store;
     let mut body = Vec::new();
     // Far more than ten seconds of work for one search.
     flate2::read::GzEncoder::new(std::io::repeat(b'a').take(16 << 20), Default::default())
@@ -927,7 +927,7 @@ async fn body_searches_queue_with_those_of_the_ui() {
     }
     store.count().await.unwrap();
     let url = env.url("/flows?q=nowhere&search_bodies=1");
-    let search = tokio::spawn(http().get(url).header("X-Hermes", "1").send());
+    let search = tokio::spawn(http().get(url).header("X-Hermaion", "1").send());
     tokio::time::sleep(Duration::from_millis(500)).await;
     let started = std::time::Instant::now();
     let (a, b) = tokio::join!(
@@ -1012,7 +1012,7 @@ async fn listing_held_messages_does_not_unpack_them() {
         l.local_addr().unwrap()
     };
     let (proxy, app) = (free(), free());
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_hermes"))
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_hermaion"))
         .arg("--data-dir")
         .arg(dir.path())
         .args(["--proxy-addr", &proxy.to_string()])
@@ -1043,7 +1043,7 @@ async fn listing_held_messages_does_not_unpack_them() {
         .is_none()
     {
         tries += 1;
-        assert!(tries < 200, "Hermes did not start");
+        assert!(tries < 200, "Hermaion did not start");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
@@ -1094,7 +1094,7 @@ async fn web_socket_messages_say_what_is_missing() {
     let up = http_upstream().await;
     proxied(&env, format!("http://{up}/x"), None).await;
     env.flow("/x").await;
-    env.hermes
+    env.hermaion
         .app
         .store
         .write(|c, _| {
@@ -1140,7 +1140,7 @@ async fn web_socket_messages_say_what_is_missing() {
     assert_eq!(lines[2], "3 in other 3B: odd");
     assert_eq!(
         lines[3],
-        "4 in notice (by Hermes, not on the wire): nothing more is recorded"
+        "4 in notice (by Hermaion, not on the wire): nothing more is recorded"
     );
     // A short page is not the last one.
     let text = ok(
@@ -1158,7 +1158,7 @@ async fn web_socket_messages_say_what_is_missing() {
 async fn internal_errors_are_not_spelled_out() {
     let env = start().await;
     ok(&env, "status", json!({})).await;
-    env.hermes.app.store.close();
+    env.hermaion.app.store.close();
     let rule = json!({"include": [{"host": "lab.test"}]});
     for (tool, arguments) in [
         ("status", json!({})),

@@ -35,7 +35,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** Accepted, then closed, as Hermes does with one socket too many. */
+/** Accepted, then closed, as Hermaion does with one socket too many. */
 async function turnedAway() {
   last().onopen!();
   await last().onclose!({ code: 4009 });

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use hermes::{Config, Hermes};
+use hermaion::{Config, Hermaion};
 
 /// Local intercepting proxy for web security study.
 #[derive(Parser)]
@@ -13,7 +13,7 @@ struct Cli {
     /// Project (history, scope, rules, settings)
     #[arg(long, global = true, default_value = "default")]
     project: String,
-    /// Where the CA and projects are kept [default: ~/.local/share/hermes]
+    /// Where the CA and projects are kept [default: ~/.local/share/hermaion]
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
     #[arg(long, global = true, default_value = "127.0.0.1:9080")]
@@ -32,9 +32,9 @@ struct Cli {
 
 #[derive(clap::Subcommand)]
 enum Command {
-    /// Serve MCP on stdio, bridged to a running Hermes (--app-addr)
+    /// Serve MCP on stdio, bridged to a running Hermaion (--app-addr)
     Mcp,
-    /// Start Hermes with the practice lab, and open the OWASP Top 10 course (needs Node.js 24)
+    /// Start Hermaion with the practice lab, and open the OWASP Top 10 course (needs Node.js 24)
     Learn {
         /// Open no windows; print the addresses only
         #[arg(long)]
@@ -52,7 +52,7 @@ async fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
     if let Some(Command::Mcp) = cli.command {
-        hermes::mcp::bridge::run(cli.app_addr).await?;
+        hermaion::mcp::bridge::run(cli.app_addr).await?;
         // A read of stdin may still be blocked on its thread.
         std::process::exit(0);
     }
@@ -62,13 +62,13 @@ async fn main() -> Result<()> {
     };
     if learn.is_some() {
         // Before anything is started or written.
-        hermes::lab::check_node("node").await?;
+        hermaion::lab::check_node("node").await?;
     }
     let data_dir = cli
         .data_dir
-        .or_else(hermes::default_data_dir)
+        .or_else(hermaion::default_data_dir)
         .context("set --data-dir: HOME is not set")?;
-    let running = Hermes::start(Config {
+    let running = Hermaion::start(Config {
         project: cli.project,
         data_dir,
         proxy_addr: cli.proxy_addr,
@@ -87,7 +87,7 @@ async fn main() -> Result<()> {
     let lab = match learn {
         None => None,
         Some(windows) => {
-            let lab = hermes::lab::start(&app.data_dir, hermes::lab::PORTS)
+            let lab = hermaion::lab::start(&app.data_dir, hermaion::lab::PORTS)
                 .await
                 .context("starting the practice lab")?;
             let course = format!("http://127.0.0.1:{}/learn", lab.http);
@@ -95,14 +95,14 @@ async fn main() -> Result<()> {
                 std::io::stdout(),
                 "course {course}\n\nCtrl-C stops all of it."
             );
-            if windows && let Err(e) = hermes::browser::launch(app, Some(&course)).await {
+            if windows && let Err(e) = hermaion::browser::launch(app, Some(&course)).await {
                 tracing::warn!("the course did not open ({e}); open {course} yourself");
             }
             Some(lab)
         }
     };
     if (cli.open || learn == Some(true))
-        && let Err(e) = hermes::browser::open_ui(app).await
+        && let Err(e) = hermaion::browser::open_ui(app).await
     {
         tracing::warn!("{e:#}");
     }

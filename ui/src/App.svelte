@@ -25,7 +25,7 @@
   const held = $derived(hold.state.queue.length);
   const passed = $derived(hold.state.passed);
   $effect(() => {
-    document.title = held ? `(${held} held) Hermes` : 'Hermes';
+    document.title = held ? `(${held} held) Hermaion` : 'Hermaion';
   });
   onMount(() => {
     const stop = start();
@@ -69,14 +69,14 @@
     return () => removeEventListener('keydown', key, true);
   });
 
-  const conn = { open: 'Live', connecting: 'Connecting', closed: 'Disconnected, retrying', full: 'Not live: too many Hermes windows open. Close one.' };
+  const conn = { open: 'Live', connecting: 'Connecting', closed: 'Disconnected, retrying', full: 'Not live: too many Hermaion windows open. Close one.' };
 </script>
 
 <div class={['shell', { holding: held > 0 }]}>
   <nav aria-label="Screens">
     <div class="brand">
       <svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true"><path d="M2 5h10L9 2" stroke="var(--out)" /><path d="M14 11H4l3 3" stroke="var(--in)" /></svg>
-      <span>Hermes</span>
+      <span>Hermaion</span>
     </div>
     {#each SCREENS as s, i (s.id)}
       <button class={[{ on: app.screen === s.id }]} aria-current={app.screen === s.id ? 'page' : undefined} title="{s.label} (Alt+{i + 1})" onclick={() => go(s.id)}>

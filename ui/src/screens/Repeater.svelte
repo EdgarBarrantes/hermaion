@@ -166,7 +166,7 @@
       <button class="btn" aria-label="Previous send" title="Previous send (Alt+Left)" disabled={ui.at <= 0} onclick={() => step(-1)}>◀</button>
       <span class="mono dim">{tab.history.length ? `${ui.at + 1} / ${tab.history.length}` : 'not sent'}</span>
       <button class="btn" aria-label="Next send" title="Next send (Alt+Right)" disabled={ui.at >= tab.history.length - 1} onclick={() => step(1)}>▶</button>
-      <label class="check" title="Content-Length tells the server how many body bytes follow. On: Hermes sets it to match your edit. Off: your bytes are sent as written."><input type="checkbox" checked={ui.updateLength} onchange={(e) => setUi(tab, { updateLength: e.currentTarget.checked })} />Update Content-Length</label>
+      <label class="check" title="Content-Length tells the server how many body bytes follow. On: Hermaion sets it to match your edit. Off: your bytes are sent as written."><input type="checkbox" checked={ui.updateLength} onchange={(e) => setUi(tab, { updateLength: e.currentTarget.checked })} />Update Content-Length</label>
       <label class="check" title="Speak HTTP/2 to the server. The request is still edited as text."><input type="checkbox" checked={ui.http2} onchange={(e) => setHttp2(e.currentTarget.checked)} />HTTP/2</label>
       {#if mismatch}<button class="btn" title="The Host header differs from where the request is sent. That is fine for Host header tests." onclick={syncHost}>Host header says {hostHeader}. Match target</button>{/if}
     </div>
@@ -176,7 +176,7 @@
           <div class="col">
             <div class="bar">
               <h2 class="out-title">Request</h2>
-              <span class="grow hint">Edit anything. Hermes sends the bytes as written.</span>
+              <span class="grow hint">Edit anything. Hermaion sends the bytes as written.</span>
               <button class="btn plain" onclick={() => tab.history[ui.at] && sendToIntruder(tab.history[ui.at], { updateLength: ui.updateLength })} disabled={ui.at < 0} title="Send the last sent request to Intruder">To Intruder</button>
             </div>
             {#if unframed}<div class="bar hint" role="status">{CHUNKS_MISSING}</div>{/if}

@@ -59,7 +59,7 @@
               <div class="gap" role="alert">Frames after this point could not be loaded. <button class="btn" disabled={busy} onclick={retry}>Retry</button></div>
             {:else if f.opcode === 'notice'}
               <div class={['tr', 'notice', { sel: selected === f.id }]} style="--cols: 40px 74px 1fr" role="button" tabindex="0" onclick={() => (selected = f.id)} onkeydown={(e) => e.key === 'Enter' && (selected = f.id)}>
-                <span>note</span><span class="dim">{time(f.ts)}</span><span>Hermes: {preview(f)}</span>
+                <span>note</span><span class="dim">{time(f.ts)}</span><span>Hermaion: {preview(f)}</span>
               </div>
             {:else}
               <div class={['tr', { sel: selected === f.id }]} style="--cols: 40px 74px 56px 90px 1fr" role="button" tabindex="0" onclick={() => (selected = f.id)} onkeydown={(e) => e.key === 'Enter' && (selected = f.id)}>
@@ -71,7 +71,7 @@
       {/snippet}
       {#snippet b()}
         {#if !data || !frame}<p class="empty">Select a frame to read it.</p>
-        {:else if frame.opcode === 'notice'}<p class="empty">A note from Hermes about its recording. It was never sent over this WebSocket.<br />{shown}</p>
+        {:else if frame.opcode === 'notice'}<p class="empty">A note from Hermaion about its recording. It was never sent over this WebSocket.<br />{shown}</p>
         {:else}
           <div class="col">
             {#if cut(frame)}<div class="bar warn">Cut: the frame was {frame.len.toLocaleString()} bytes and only the first {frame.stored.toLocaleString()} were recorded. All of it was relayed.</div>{/if}

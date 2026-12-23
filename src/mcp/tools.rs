@@ -29,10 +29,10 @@ pub fn args<T: DeserializeOwned>(value: Value) -> Result<T, String> {
     serde_json::from_value(value).map_err(|e| format!("bad arguments: {e}"))
 }
 
-/// What a model is told of an error inside Hermes: what it can do about it. The text of the
+/// What a model is told of an error inside Hermaion: what it can do about it. The text of the
 /// error can name files of the data directory, and only the log gets it.
-const INTERNAL: &str = "Hermes had an internal error; your arguments are not the cause. Try once \
-more. If it happens again, stop and tell the user: the details are in the log of Hermes. If \
+const INTERNAL: &str = "Hermaion had an internal error; your arguments are not the cause. Try once \
+more. If it happens again, stop and tell the user: the details are in the log of Hermaion. If \
 this call sends requests, look in list_flows first, they may have gone out.";
 
 pub fn failed(e: anyhow::Error) -> String {
@@ -80,7 +80,7 @@ pub async fn call(app: &std::sync::Arc<App>, name: &str, a: Value) -> Option<Out
 enum Effect {
     /// Changes nothing.
     Read,
-    /// Changes Hermes' own state.
+    /// Changes Hermaion's own state.
     Write,
     /// Sends traffic to a target, or decides what is sent.
     Send,
@@ -189,7 +189,7 @@ pub fn list() -> Vec<Value> {
         tool(
             "status",
             Read,
-            "Call first. Says whether Hermes is running, the proxy and UI addresses, how much \
+            "Call first. Says whether Hermaion is running, the proxy and UI addresses, how much \
              history there is, the scope and the intercept state.",
             json!({}),
             &[],
@@ -381,7 +381,7 @@ pub fn list() -> Vec<Value> {
         Read,
         &format!(
             "Messages of a WebSocket flow (see [websocket] in list_flows), oldest first. The \
-             opcode other is a reserved one; notice is a remark by Hermes about its recording. \
+             opcode other is a reserved one; notice is a remark by Hermaion about its recording. \
              {UNTRUSTED}"
         ),
         json!({
@@ -406,7 +406,7 @@ async fn status(app: &App, a: Value) -> Outcome {
     let scope = app.scope();
     let flows = app.store.count().await.map_err(failed)?;
     Ok(format!(
-        "Hermes {} running, project {}\nproxy {}\nui http://{}/\nflows {flows}\nscope: {} include, \
+        "Hermaion {} running, project {}\nproxy {}\nui http://{}/\nflows {flows}\nscope: {} include, \
          {} exclude rules{}\nintercept: enabled={enabled} responses={responses} \
          scope_only={scope_only} held={queued}{}",
         env!("CARGO_PKG_VERSION"),
@@ -1217,7 +1217,7 @@ async fn list_ws_messages(app: &App, a: Value) -> Outcome {
             view::line(&String::from_utf8_lossy(shown), MAX_BODY)
         };
         let what = if m.opcode == "notice" {
-            "notice (by Hermes, not on the wire)".to_string()
+            "notice (by Hermaion, not on the wire)".to_string()
         } else {
             format!("{} {}B", m.opcode, m.len)
         };

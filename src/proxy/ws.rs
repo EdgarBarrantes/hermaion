@@ -1,6 +1,6 @@
 //! WebSocket relay. Bytes pass through untouched; a copy is parsed to record messages.
 //!
-//! What a server can make Hermes keep is limited per message, per connection, and for
+//! What a server can make Hermaion keep is limited per message, per connection, and for
 //! compressed messages in all (see the constants). The relay itself has no limit. When the
 //! store is behind, the connection being recorded waits for it.
 
@@ -355,7 +355,7 @@ impl Tap {
         if !self.stopped.swap(true, Relaxed) {
             rows.push(notice(
                 outgoing,
-                format!("Hermes stopped recording this WebSocket: {why}. It is still relayed."),
+                format!("Hermaion stopped recording this WebSocket: {why}. It is still relayed."),
             ));
         }
     }

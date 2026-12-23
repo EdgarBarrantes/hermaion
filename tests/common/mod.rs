@@ -1,4 +1,4 @@
-//! Hermes on random loopback ports, plus local servers to proxy to. Localhost only.
+//! Hermaion on random loopback ports, plus local servers to proxy to. Localhost only.
 #![allow(dead_code)]
 
 use std::convert::Infallible;
@@ -15,7 +15,7 @@ use axum::http::header;
 use axum::response::IntoResponse;
 use axum::routing::{any, get};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use hermes::{Config, Hermes};
+use hermaion::{Config, Hermaion};
 use reqwest::{Client, Method};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 use serde_json::{Value, json};
@@ -25,7 +25,7 @@ use tokio::net::{TcpListener, TcpStream};
 pub fn init() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        let _ = hermes::proxy::upstream::crypto()
+        let _ = hermaion::proxy::upstream::crypto()
             .as_ref()
             .clone()
             .install_default();
@@ -33,7 +33,7 @@ pub fn init() {
 }
 
 pub struct Env {
-    pub hermes: Hermes,
+    pub hermaion: Hermaion,
     pub proxy: SocketAddr,
     pub app: SocketAddr,
     pub dir: tempfile::TempDir,
@@ -48,7 +48,7 @@ pub async fn start() -> Env {
 pub async fn start_in(dir: tempfile::TempDir) -> Env {
     init();
     let any: SocketAddr = "127.0.0.1:0".parse().unwrap();
-    let hermes = Hermes::start(Config {
+    let hermaion = Hermaion::start(Config {
         project: "test".into(),
         data_dir: dir.path().into(),
         proxy_addr: any,
@@ -58,9 +58,9 @@ pub async fn start_in(dir: tempfile::TempDir) -> Env {
     .await
     .unwrap();
     Env {
-        proxy: hermes.app.proxy_addr,
-        app: hermes.app.app_addr,
-        hermes,
+        proxy: hermaion.app.proxy_addr,
+        app: hermaion.app.app_addr,
+        hermaion,
         dir,
         api: Client::builder().no_proxy().build().unwrap(),
     }
@@ -76,7 +76,7 @@ impl Env {
         let mut req = self
             .api
             .request(method, self.url(path))
-            .header("X-Hermes", "1");
+            .header("X-Hermaion", "1");
         if let Some(body) = body {
             req = req
                 .header("content-type", "application/json")
@@ -101,9 +101,9 @@ impl Env {
         self.api(Method::POST, path, Some(body)).await
     }
 
-    /// A client that goes through the proxy and trusts the Hermes CA.
+    /// A client that goes through the proxy and trusts the Hermaion CA.
     pub fn client(&self) -> reqwest::ClientBuilder {
-        let ca = reqwest::Certificate::from_pem(self.hermes.app.ca.cert_pem.as_bytes()).unwrap();
+        let ca = reqwest::Certificate::from_pem(self.hermaion.app.ca.cert_pem.as_bytes()).unwrap();
         Client::builder()
             .proxy(reqwest::Proxy::all(format!("http://{}", self.proxy)).unwrap())
             .add_root_certificate(ca)
@@ -166,12 +166,13 @@ impl Env {
     ) -> tokio_rustls::client::TlsStream<TcpStream> {
         let tcp = self.tunnel(target).await;
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(self.hermes.app.ca.cert_der.clone()).unwrap();
-        let config = rustls::ClientConfig::builder_with_provider(hermes::proxy::upstream::crypto())
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+        roots.add(self.hermaion.app.ca.cert_der.clone()).unwrap();
+        let config =
+            rustls::ClientConfig::builder_with_provider(hermaion::proxy::upstream::crypto())
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
         tokio_rustls::TlsConnector::from(Arc::new(config))
             .connect(ServerName::try_from("127.0.0.1").unwrap(), tcp)
             .await
@@ -296,15 +297,16 @@ pub async fn https_upstream(h2: bool) -> SocketAddr {
         .unwrap()
         .self_signed(&key)
         .unwrap();
-    let mut config = rustls::ServerConfig::builder_with_provider(hermes::proxy::upstream::crypto())
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![CertificateDer::from(cert.der().to_vec())],
-            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
-        )
-        .unwrap();
+    let mut config =
+        rustls::ServerConfig::builder_with_provider(hermaion::proxy::upstream::crypto())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from(cert.der().to_vec())],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
+            )
+            .unwrap();
     config.alpn_protocols = if h2 {
         vec![b"h2".to_vec(), b"http/1.1".to_vec()]
     } else {

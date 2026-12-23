@@ -8,7 +8,7 @@ afterAll(() => t?.close());
 afterEach(() => expect(t.errors.splice(0)).toEqual([]));
 
 const H = 'POST /x HTTP/1.1\r\nHost: a\r\nX: 1\r\n\r\n';
-/** One case: a message, what the user does to it, and the bytes Hermes would send. */
+/** One case: a message, what the user does to it, and the bytes Hermaion would send. */
 const edits = (name: string, raw: string, act: () => Promise<unknown>, want: string) =>
   it(name, async () => {
     await t.repeater(raw);
@@ -142,7 +142,7 @@ describe('clipboard', () => {
     await t.content(EDITOR).evaluate((el) => {
       const d = new DataTransfer();
       d.setData('text/plain', 'seen');
-      d.setData('application/x-hermes', JSON.stringify({ v: 1, text: 'hidden', line: false, bytes: true }));
+      d.setData('application/x-hermaion', JSON.stringify({ v: 1, text: 'hidden', line: false, bytes: true }));
       el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }));
     });
     expect(await t.saved()).toBe('seen');

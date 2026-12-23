@@ -1,5 +1,5 @@
 //! Connections towards servers: direct or through an upstream proxy, plain or TLS.
-//! `gate.rs` applies the same self-connection guard to what `hermes-sender` sends.
+//! `gate.rs` applies the same self-connection guard to what `hermaion-sender` sends.
 
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -240,7 +240,7 @@ fn is_private_to_us(ip: IpAddr) -> bool {
 fn refused_remote() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
-        "a client on the network may not reach this machine through Hermes \
+        "a client on the network may not reach this machine through Hermaion \
          (loopback, link-local or its own addresses)",
     )
 }
@@ -271,7 +271,7 @@ pub async fn check_client_target(app: &App, host: &str, port: u16) -> io::Result
 fn refused() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
-        "Hermes does not proxy to its own listeners",
+        "Hermaion does not proxy to its own listeners",
     )
 }
 

@@ -80,7 +80,7 @@
     if (r) toast(`Browser started (process ${r.pid})`);
   }
   const appAddr = $derived(app.status?.app_addr ?? location.host);
-  const mcpHttp = $derived(`claude mcp add --transport http hermes http://${appAddr}/mcp`);
+  const mcpHttp = $derived(`claude mcp add --transport http hermaion http://${appAddr}/mcp`);
 </script>
 
 <div class="page">
@@ -93,7 +93,7 @@
       <dt>Version</dt><dd>{app.status?.version ?? 'unknown'}</dd>
       {#if app.storage}<dt>Storage</dt><dd data-testid="storage">{size(app.storage.used_bytes)} used, {app.storage.limit_bytes ? `limit ${size(app.storage.limit_bytes)}` : 'no limit'}{app.storage.full ? ' (full)' : ''}</dd>{/if}
     </dl>
-    <p class="hint">Point a browser or tool at the proxy address. These are set when Hermes starts.</p>
+    <p class="hint">Point a browser or tool at the proxy address. These are set when Hermaion starts.</p>
     <div class="row">
       <input class="grow mono" type="text" aria-label="Address to open" placeholder="Page to open (optional)" bind:value={url} />
       <button class="btn primary" onclick={launch}>Launch browser</button>
@@ -104,10 +104,10 @@
 
   <section>
     <h2>Certificate</h2>
-    <p>To read HTTPS, Hermes signs certificates with its own root. A client must trust that root first.</p>
+    <p>To read HTTPS, Hermaion signs certificates with its own root. A client must trust that root first.</p>
     <div class="row">
-      <a class="btn" href="/api/ca.pem" download="hermes-ca.pem">Download PEM</a>
-      <a class="btn" href="/api/ca.der" download="hermes-ca.der">Download DER</a>
+      <a class="btn" href="/api/ca.pem" download="hermaion-ca.pem">Download PEM</a>
+      <a class="btn" href="/api/ca.der" download="hermaion-ca.der">Download DER</a>
     </div>
     <p class="hint">Firefox: Settings, Certificates, View certificates, Authorities, Import. Chrome: chrome://certificate-manager, then import as a trusted root. Or use the launch button and skip this.</p>
     <p class="hint">Trust it only in a browser you use for testing, and remove it when you are done. Anyone holding the key could impersonate any site to that browser.</p>
@@ -118,8 +118,8 @@
     <h2>MCP</h2>
     <p>Let Claude Code or another MCP client read traffic and send requests. Sending is limited to your scope.</p>
     <div class="row"><code class="grow">{mcpHttp}</code><button class="btn" onclick={() => copy(mcpHttp, 'the command')}>Copy</button></div>
-    <p class="hint">For a client that only speaks stdio, run this as its server command while Hermes is running:</p>
-    <div class="row"><code class="grow">hermes mcp</code><button class="btn" onclick={() => copy('hermes mcp', 'the command')}>Copy</button></div>
+    <p class="hint">For a client that only speaks stdio, run this as its server command while Hermaion is running:</p>
+    <div class="row"><code class="grow">hermaion mcp</code><button class="btn" onclick={() => copy('hermaion mcp', 'the command')}>Copy</button></div>
   </section>
 
   <section>

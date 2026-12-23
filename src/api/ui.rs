@@ -9,9 +9,9 @@ use rust_embed::RustEmbed;
 #[allow_missing = true]
 struct Dist;
 
-const PLACEHOLDER: &str = "<!doctype html><meta charset=utf-8><title>Hermes</title>\
-<body style=\"font:16px system-ui;margin:3em\"><h1>Hermes is running</h1>\
-<p>The web UI is not built. Build <code>ui/</code> and, for a release binary, rebuild Hermes.</p>\
+const PLACEHOLDER: &str = "<!doctype html><meta charset=utf-8><title>Hermaion</title>\
+<body style=\"font:16px system-ui;margin:3em\"><h1>Hermaion is running</h1>\
+<p>The web UI is not built. Build <code>ui/</code> and, for a release binary, rebuild Hermaion.</p>\
 <p>API: <code>/api/status</code>. CA certificate: <a href=/api/ca.pem>/api/ca.pem</a>.</p>";
 
 fn file(path: &str) -> Option<Response> {

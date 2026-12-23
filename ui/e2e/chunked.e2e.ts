@@ -1,4 +1,4 @@
-// Messages that arrived chunked. Hermes shows them without their chunks and sends an edited one as given.
+// Messages that arrived chunked. Hermaion shows them without their chunks and sends an edited one as given.
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { Route } from 'playwright-core';
 import { api, b64, EDITOR, Tab, unb64 } from './browser';
@@ -68,7 +68,7 @@ describe('sent on from History', () => {
       expect(await from('proxy', key, label)).toBe(raw.replace('Transfer-Encoding: chunked', 'Content-Length: 4'));
       expect(await t.page.getByText(NOTE).count()).toBe(0);
     });
-    it(`one that Hermes sent stays as it was sent in the ${label}, with a note`, async () => {
+    it(`one that Hermaion sent stays as it was sent in the ${label}, with a note`, async () => {
       expect(await from('repeater', key, label)).toBe(raw);
       expect(await t.page.getByText(NOTE).count()).toBe(1);
     });

@@ -239,14 +239,14 @@ pub async fn serve(
 }
 
 fn error(status: StatusCode, message: &str) -> Response<ProxyBody> {
-    let mut r = Response::new(full(format!("Hermes: {message}\n").into_bytes(), None));
+    let mut r = Response::new(full(format!("Hermaion: {message}\n").into_bytes(), None));
     *r.status_mut() = status;
     r.headers_mut().insert(
         "content-type",
         HeaderValue::from_static("text/plain; charset=utf-8"),
     );
     r.headers_mut()
-        .insert("x-hermes-error", HeaderValue::from_static("1"));
+        .insert("x-hermaion-error", HeaderValue::from_static("1"));
     r
 }
 

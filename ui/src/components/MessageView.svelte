@@ -21,7 +21,7 @@
   const FORMAT_INLINE = 64 * 1024;
   const HEADER_ROWS = 1000;
   type Tab = 'pretty' | 'raw' | 'hex' | 'headers';
-  let tab = $state<Tab>((localStorage.getItem('hermes.tab.' + 'view') as Tab) || 'pretty');
+  let tab = $state<Tab>((localStorage.getItem('hermaion.tab.' + 'view') as Tab) || 'pretty');
   let showOriginal = $state(false);
   let loadAll = $state(false);
   let editor: CodeEditor | undefined = $state();
@@ -89,7 +89,7 @@
 
   function pick(t: Tab) {
     tab = t;
-    localStorage.setItem('hermes.tab.view', t);
+    localStorage.setItem('hermaion.tab.view', t);
   }
   const TABS: [Tab, string][] = [['pretty', 'Pretty'], ['raw', 'Raw'], ['hex', 'Hex'], ['headers', 'Headers']];
 </script>

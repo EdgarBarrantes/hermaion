@@ -1,4 +1,4 @@
-<h1 align="center">Hermes</h1>
+<h1 align="center">Hermaion</h1>
 
 <p align="center">
   <b>A web security testing toolkit that runs entirely on your own machine.</b><br>
@@ -15,9 +15,9 @@
 
 <p align="center"><img src="docs/img/intruder.png" alt="The Intruder screen with marked payload positions" width="860"></p>
 
-## Why Hermes
+## Why Hermaion
 
-- **One command.** `hermes learn` starts the proxy, the UI, the MCP server and the practice lab together.
+- **One command.** `hermaion learn` starts the proxy, the UI, the MCP server and the practice lab together.
 - **Fast.** 50,000 recorded requests in about 14 seconds, using 32 MB of memory. Attacks run at
   several thousand requests per second. It restarts in well under a second.
 - **Your bytes, exactly, over HTTP/1.1.** What you type is what goes on the wire: bare line feeds,
@@ -30,11 +30,11 @@
 - **Private.** Everything listens on localhost unless you open the proxy to other machines
   yourself. No account, no telemetry, no cloud.
 
-> Use Hermes only on the practice lab and on systems you are allowed to test.
+> Use Hermaion only on the practice lab and on systems you are allowed to test.
 
 ## A note on what this is
 
-Hermes was built for fun and to try things out. It works, but it is a small personal project and
+Hermaion was built for fun and to try things out. It works, but it is a small personal project and
 does not aim to match the full toolkits: it has no vulnerability scanner, no extensions, no
 out-of-band testing, and runs on Linux only. If you need a full-featured tool, use one of these:
 
@@ -45,7 +45,7 @@ out-of-band testing, and runs on Linux only. If you need a full-featured tool, u
 | [ZAP](https://www.zaproxy.org) | Free, Apache-2.0 | Yes | Yes | Official add-on (alpha) | Automated scans and CI |
 | [Open Suite](https://github.com/open-web-security/open-suite) | Free, AGPL-3.0 | Yes, the ZAP engine | Yes | Built in | A complete open source toolkit in one app |
 | [Caido](https://caido.io) | Free tier with limits, paid plans, proprietary | Not built in | Yes | Official skill, community server | A light, modern interface for manual testing |
-| **Hermes** | Free, MIT | No | No | Built in | Learning the OWASP Top 10 on the lab that comes with it, and tinkering |
+| **Hermaion** | Free, MIT | No | No | Built in | Learning the OWASP Top 10 on the lab that comes with it, and tinkering |
 
 Compared in December 2026 from each project's own pages and general knowledge, not from
 side-by-side tests. These tools change quickly, so check their sites.
@@ -76,7 +76,7 @@ You need Linux and:
 | [Rust](https://rustup.rs) | stable | `cargo --version` |
 | [Node.js](https://nodejs.org) | 24 or newer | `node --version` |
 | [pnpm](https://pnpm.io/installation) | 10 or newer | `pnpm --version` |
-| Chrome or Chromium | any recent | for the windows Hermes opens |
+| Chrome or Chromium | any recent | for the windows Hermaion opens |
 
 Then, from the project folder:
 
@@ -84,7 +84,7 @@ Then, from the project folder:
 ./install.sh
 ```
 
-It builds Hermes, which takes a few minutes the first time, and installs it for you alone, without
+It builds Hermaion, which takes a few minutes the first time, and installs it for you alone, without
 root: the program in `~/.local`, and two entries in the applications menu. If something is missing,
 it says what. `./install.sh --uninstall` removes it again and keeps your projects.
 
@@ -95,22 +95,22 @@ or newer.
 ### 2. Start
 
 ```sh
-hermes learn
+hermaion learn
 ```
 
-This starts everything: Hermes, the practice lab, a browser that already goes through the proxy with
-the [OWASP Top 10 course](#learn-the-owasp-top-10) open in it, and the Hermes window next to it.
+This starts everything: Hermaion, the practice lab, a browser that already goes through the proxy with
+the [OWASP Top 10 course](#learn-the-owasp-top-10) open in it, and the Hermaion window next to it.
 Click around the shop, and **History** fills with your requests. Ctrl-C stops all of it except the
 browser windows.
 
-To work without the lab, use `hermes --open`.
+To work without the lab, use `hermaion --open`.
 
 | What | Where |
 |---|---|
 | UI | http://127.0.0.1:9081 |
 | Proxy | `127.0.0.1:9080` |
 | MCP | http://127.0.0.1:9081/mcp |
-| Lab | http://127.0.0.1:9082, or a free port if that one is taken: `hermes learn` prints it |
+| Lab | http://127.0.0.1:9082, or a free port if that one is taken: `hermaion learn` prints it |
 
 Prefer your own browser? Set its HTTP and HTTPS proxy to `127.0.0.1:9080` and install the
 certificate from http://127.0.0.1:9081/api/ca.pem. Browsers often skip the proxy for local
@@ -122,9 +122,9 @@ setting to change.
 A login that can be bypassed with SQL injection:
 
 1. In the lab, open **Login**.
-2. In Hermes, go to **Intercept** and turn it on. Then type any username and password in the lab
+2. In Hermaion, go to **Intercept** and turn it on. Then type any username and password in the lab
    and submit.
-3. The request is now held in Hermes. Change the body to `username=admin'--&password=x`.
+3. The request is now held in Hermaion. Change the body to `username=admin'--&password=x`.
 4. Press **Ctrl+Enter** to forward it.
 5. The lab answers with a flag. Turn Intercept off again.
 
@@ -134,12 +134,12 @@ From there: press `r` on any History row to send it to the Repeater, `i` for the
 ## Learn the OWASP Top 10
 
 The lab holds a course on the [OWASP Top 10:2025](https://owasp.org/Top10/2025/), the ten most
-serious kinds of security problems in web applications. `hermes learn` opens it.
+serious kinds of security problems in web applications. `hermaion learn` opens it.
 
 Each of the ten lessons has:
 
 1. The idea in plain words, and how to spot the problem.
-2. A flaw to exploit, step by step, with Hermes.
+2. A flaw to exploit, step by step, with Hermaion.
 3. More exercises to solve on your own, with hints you can open (in most lessons).
 4. The repair, with code before and after.
 5. Questions to check that you understood it.
@@ -148,29 +148,29 @@ No earlier security knowledge is needed. It helps to know roughly what a web req
 remembers what you solved until you stop it.
 
 **With a tutor.** Open Claude Code in this folder and ask it to "teach me the OWASP Top 10". It uses
-the `hermes-tutor` skill: it gives hints one at a time and asks you to explain, and does not hand you
+the `hermaion-tutor` skill: it gives hints one at a time and asks you to explain, and does not hand you
 the answers. With another assistant, point it to
-[.claude/skills/hermes-tutor/SKILL.md](.claude/skills/hermes-tutor/SKILL.md). To let it see what you
+[.claude/skills/hermaion-tutor/SKILL.md](.claude/skills/hermaion-tutor/SKILL.md). To let it see what you
 tried, connect it as described below.
 
 ## Connect an AI assistant
 
-With Hermes running:
+With Hermaion running:
 
 ```sh
-claude mcp add --transport http hermes http://127.0.0.1:9081/mcp
+claude mcp add --transport http hermaion http://127.0.0.1:9081/mcp
 ```
 
 Then ask, for example, "look at what I just browsed and tell me what is worth testing". The
 assistant can read everything in your history. It can send requests only to hosts you have put
-in scope, and Hermes refuses the rest. The tools are described in [docs/MCP.md](docs/MCP.md).
+in scope, and Hermaion refuses the rest. The tools are described in [docs/MCP.md](docs/MCP.md).
 
-Clients that speak MCP over stdio can use `hermes mcp` as the command.
+Clients that speak MCP over stdio can use `hermaion mcp` as the command.
 
 ## Options
 
 ```sh
-hermes --help
+hermaion --help
 ```
 
 | Option | Default | Meaning |
@@ -181,23 +181,23 @@ hermes --help
 | `--proxy-addr <addr>` | `127.0.0.1:9080` | Where the proxy listens |
 | `--app-addr <addr>` | `127.0.0.1:9081` | Where the UI, API and MCP listen (this machine only) |
 | `--allow-remote` | off | Let `--proxy-addr` be an address other machines can reach. The proxy has no password, so use it only on a network you trust |
-| `--data-dir <dir>` | `~/.local/share/hermes` | Where projects and the certificate are kept |
+| `--data-dir <dir>` | `~/.local/share/hermaion` | Where projects and the certificate are kept |
 
 ## Safe by design
 
 - The UI, API and MCP server listen on localhost only, and that cannot be changed. The proxy does
-  too, unless you start Hermes with `--allow-remote`.
+  too, unless you start Hermaion with `--allow-remote`.
 - Requests an assistant sends over MCP are refused unless the target is in your scope.
 - Traffic shown to an assistant is marked as untrusted data, so text planted in a web page is
   not taken for an instruction.
-- Your data stays in `~/.local/share/hermes`. Nothing is sent anywhere except the traffic you
+- Your data stays in `~/.local/share/hermaion`. Nothing is sent anywhere except the traffic you
   cause.
 
 ## Run the tests
 
 ```sh
 cargo test                                          # backend
-(cd crates/hermes-sender && cargo test --release)   # the sending library
+(cd crates/hermaion-sender && cargo test --release)   # the sending library
 (cd ui && pnpm test)                                # UI unit tests
 (cd ui && pnpm e2e)                                 # UI in a real browser
 node --test lab/                                    # practice lab
@@ -212,7 +212,7 @@ tests may fail there until you allow them.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the design, the REST API, the events and the
   rules that do not change.
 - [docs/MCP.md](docs/MCP.md): the MCP tools.
-- `src/` is the Rust backend, `crates/hermes-sender/` the library that sends raw requests,
+- `src/` is the Rust backend, `crates/hermaion-sender/` the library that sends raw requests,
   `ui/` the Svelte interface, `lab/` the practice target.
 
 ## Before you commit

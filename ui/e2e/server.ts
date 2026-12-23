@@ -17,7 +17,7 @@ export default async function setup(project: TestProject) {
   if (outside.length) throw new Error(`Run this with "pnpm e2e": the browser must have no network but loopback, and there is ${outside.join(', ')}.`);
   Object.assign(process.env, { VITE_MOCK: '1', MOCK_FLOWS: '5', MOCK_INTERVAL: '99999999' });
   const root = new URL('..', import.meta.url).pathname;
-  const cacheDir = mkdtempSync(join(tmpdir(), 'hermes-e2e-'));
+  const cacheDir = mkdtempSync(join(tmpdir(), 'hermaion-e2e-'));
   // No reload in the middle of a test when a source file is saved.
   const vite = await createServer({ configFile: join(root, 'vite.config.ts'), root, cacheDir, logLevel: 'warn', server: { port: 0, hmr: false, watch: null } });
   await vite.listen();

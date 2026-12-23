@@ -1,12 +1,12 @@
 #!/bin/sh
-# Installs Hermes for the current user. No root, and nothing outside the folders named below.
+# Installs Hermaion for the current user. No root, and nothing outside the folders named below.
 #   ./install.sh               build (or use the program next to this file) and install
 #   ./install.sh --uninstall   remove it; your projects and the certificate stay
 #   ./install.sh --package     make an archive for a computer without Rust and pnpm
 set -eu
 
-NAME=hermes
-TITLE=Hermes
+NAME=hermaion
+TITLE=Hermaion
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 PREFIX=${PREFIX:-${HOME:?}/.local}
 LIB=${PREFIX:?}/lib/${NAME:?}-toolkit

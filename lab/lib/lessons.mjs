@@ -18,9 +18,9 @@ export const LESSONS = [
     walk: {
       exercise: 'idor',
       steps: [
-        'In the browser Hermes opened, log in at [/login](/login) as `alice` with the password `wonderland`.',
+        'In the browser Hermaion opened, log in at [/login](/login) as `alice` with the password `wonderland`.',
         'On the [account page](/account), open **My order**. It is number 1002.',
-        'In Hermes, open **History**, select that request and press `r` to send it to the Repeater.',
+        'In Hermaion, open **History**, select that request and press `r` to send it to the Repeater.',
         'Change 1002 to 1001 in the first line and press **Ctrl+Enter**.',
         'You are still alice, and you are reading an order that belongs to admin. The `X-Lab-Flag` header confirms it.',
       ],
@@ -53,7 +53,7 @@ export const LESSONS = [
       exercise: 'cors',
       steps: [
         'Log in as alice, then open [/api/account](/api/account).',
-        'In Hermes, select that request in **History** and press `r`.',
+        'In Hermaion, select that request in **History** and press `r`.',
         'Add a header line under `Host`: `Origin: https://evil.example`. Press **Ctrl+Enter**.',
         'Read the response headers. `Access-Control-Allow-Origin` now names evil.example, and `Access-Control-Allow-Credentials` is `true`.',
       ],
@@ -84,7 +84,7 @@ export const LESSONS = [
       exercise: 'known-component',
       steps: [
         'Open the receipt tool at [/tools/receipt?text=Thank+you](/tools/receipt?text=Thank+you).',
-        'In Hermes, select the request in **History** and read the response headers. `X-Powered-By` gives a component and its version.',
+        'In Hermaion, select the request in **History** and read the response headers. `X-Powered-By` gives a component and its version.',
         'Open the shop\'s [list of components](/sbom.json) and the [published advisories](/advisories).',
         'Compare them, one component at a time. Three advisories do not apply to the versions in use. One does.',
         'Send the receipt request to the Repeater with `r` and add what that advisory describes to the query.',
@@ -117,7 +117,7 @@ export const LESSONS = [
       exercise: 'jwt-none',
       steps: [
         'Log in as alice, then open [/api/token](/api/token) and copy the token.',
-        'In Hermes, open **Decoder**, paste it and choose **JWT decode**. It says who you are and that your role is `user`.',
+        'In Hermaion, open **Decoder**, paste it and choose **JWT decode**. It says who you are and that your role is `user`.',
         'Still in the Decoder, encode `{"alg":"none"}` with **Base64url encode**. Do the same with `{"sub":"alice","role":"admin"}`.',
         'Join them with a dot, and add one more dot at the end where the signature would be.',
         'Open [/api/jwt/preview](/api/jwt/preview), send that request to the Repeater, and add `Authorization: Bearer` followed by your token.',
@@ -149,8 +149,8 @@ export const LESSONS = [
     walk: {
       exercise: 'sqli-login',
       steps: [
-        'Open [/login](/login). In Hermes, turn on **Intercept**.',
-        'Type any username and password, and submit. Hermes is now holding the request.',
+        'Open [/login](/login). In Hermaion, turn on **Intercept**.',
+        'Type any username and password, and submit. Hermaion is now holding the request.',
         'Change the body to `username=admin\'--&password=x` and press **Ctrl+Enter** to forward it.',
         'You are logged in as admin. Turn Intercept off again.',
       ],
@@ -184,7 +184,7 @@ export const LESSONS = [
       steps: [
         'Log in as alice and open the [checkout](/checkout). Your credit is 20.',
         'Try to buy -1 of something. The browser refuses.',
-        'Buy one pack of candles instead, so that Hermes records a real order.',
+        'Buy one pack of candles instead, so that Hermaion records a real order.',
         'In **History**, select the `POST /checkout` and press `r`. Change the quantity to `-5` and press **Ctrl+Enter**.',
         'Look at your credit in the answer.',
       ],
@@ -215,7 +215,7 @@ export const LESSONS = [
       exercise: 'user-enum',
       steps: [
         'Open [/staff/login](/staff/login) and submit any name and password.',
-        'In Hermes, select the `POST /staff/login` in **History** and press `i` to send it to the Intruder.',
+        'In Hermaion, select the `POST /staff/login` in **History** and press `i` to send it to the Intruder.',
         'Select the username you typed and press **Mark selection**. If anything else is marked, use **Clear markers** first.',
         'Copy the names from [the wordlist](/static/wordlists/usernames.txt) into **Payloads**, one per line, and start the attack.',
         'Press **Length** to sort the results, and look at both ends of the list. One answer is shorter than all the others: that name exists.',
@@ -282,7 +282,7 @@ export const LESSONS = [
       steps: [
         'Fail to log in at [/login](/login) once, then open the [audit log](/audit/log). Your username is in it as you typed it.',
         'Look closely at how a line is built: the time, the event, the user.',
-        'In Hermes, select the failed `POST /login` in **History** and press `r`.',
+        'In Hermaion, select the failed `POST /login` in **History** and press `r`.',
         'Change the username to `x%0a2026-01-01T09:00:00.000Z login ok user=admin` and press **Ctrl+Enter**. `%0a` is a line break.',
         'Open the audit log again. It now says that admin logged in.',
       ],

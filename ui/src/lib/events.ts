@@ -1,13 +1,13 @@
 import type { ServerEvent } from './types';
 
-/** 'full': Hermes answers but takes no more subscribers. */
+/** 'full': Hermaion answers but takes no more subscribers. */
 export type Connection = 'connecting' | 'open' | 'closed' | 'full';
 
 /** A connection that lasted this long was a good one, and the next retry is quick again. */
 const STABLE_MS = 10_000;
 /** How long to wait before asking again for a place that was refused. */
 export const FULL_RETRY_MS = 10_000;
-/** Close code of a socket Hermes accepted only to say that it has too many. */
+/** Close code of a socket Hermaion accepted only to say that it has too many. */
 const CLOSE_FULL = 4009;
 /** A socket asked for after that one counts as open once it has lasted this long. */
 const CONFIRM_MS = 500;
@@ -17,7 +17,7 @@ const CONFIRM_MS = 500;
  * animation frame (or per 200 ms in a hidden tab) so a busy page costs one render.
  *
  * Every reconnect resyncs, which covers the close code 4008 (too slow, events were lost).
- * With too many subscribers Hermes accepts the socket and closes it with 4009. A browser is
+ * With too many subscribers Hermaion accepts the socket and closes it with 4009. A browser is
  * not told the status of a refused handshake, so an older way of saying the same (503) is
  * still recognised by what is left: the socket is refused while the API answers.
  */
@@ -98,7 +98,7 @@ export function connectEvents(handlers: {
       }
       crowded = false;
       if (since && Date.now() - since >= STABLE_MS) delay = 500;
-      // Once may be bad timing while Hermes starts, so the second refusal in a row counts.
+      // Once may be bad timing while Hermaion starts, so the second refusal in a row counts.
       const refused = !since && (await answers());
       if (stopped) return;
       refusals = refused ? refusals + 1 : 0;
@@ -113,7 +113,7 @@ export function connectEvents(handlers: {
     };
   };
   const answers = () =>
-    fetch('/api/status', { headers: { 'X-Hermes': '1' } }).then(
+    fetch('/api/status', { headers: { 'X-Hermaion': '1' } }).then(
       (r) => r.ok,
       () => false,
     );

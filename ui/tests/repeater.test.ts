@@ -4,7 +4,7 @@ import type { RepeaterTab } from '../src/lib/types';
 
 const local = vi.hoisted(() => {
   const g = globalThis as any;
-  const map = new Map<string, string>([['hermes.repeater', JSON.stringify({ 1: { updateLength: false, http2: false }, 2: { updateLength: false, http2: true } })]]);
+  const map = new Map<string, string>([['hermaion.repeater', JSON.stringify({ 1: { updateLength: false, http2: false }, 2: { updateLength: false, http2: true } })]]);
   g.location = { hash: '' };
   g.localStorage = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => map.set(k, v), removeItem: (k: string) => map.delete(k) };
   g.addEventListener = () => {};
@@ -48,7 +48,7 @@ describe('Repeater switches', () => {
     m = await open();
     expect(flags(m)).toEqual([[false, false], [false, true]]);
     // They moved from the browser to the tabs, which the project stores.
-    expect(local.has('hermes.repeater')).toBe(false);
+    expect(local.has('hermaion.repeater')).toBe(false);
     expect(fake.server.map((t) => [t.update_length, t.http2])).toEqual([[false, false], [false, true]]);
   });
 

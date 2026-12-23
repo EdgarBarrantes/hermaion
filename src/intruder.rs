@@ -1,4 +1,4 @@
-//! Attacks: started, controlled and recorded here; the engine is in `hermes-sender`.
+//! Attacks: started, controlled and recorded here; the engine is in `hermaion-sender`.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use hermes_sender::{
+use hermaion_sender::{
     AttackControl, AttackMode, AttackStream, Requests, SendOptions, Template, TrustStore,
 };
 use rusqlite::OptionalExtension;
@@ -52,7 +52,7 @@ pub struct Intruder {
 struct Live {
     attack: Mutex<Attack>,
     control: AttackControl,
-    /// Set to abandon the attack at once: it was deleted, or Hermes is stopping.
+    /// Set to abandon the attack at once: it was deleted, or Hermaion is stopping.
     cancel: watch::Sender<bool>,
 }
 
@@ -200,7 +200,7 @@ pub(crate) async fn start(
     };
     match stored.await {
         Ok(()) => {
-            let stream = hermes_sender::run_requests(
+            let stream = hermaion_sender::run_requests(
                 sender_target(&target),
                 requests,
                 spec.concurrency,
@@ -452,7 +452,7 @@ fn record(
     app: &App,
     attack_id: u64,
     target: &Target,
-    result: hermes_sender::AttackResult,
+    result: hermaion_sender::AttackResult,
     cap: usize,
 ) -> (AttackResult, usize) {
     let mut flow = new_flow(app, "intruder", target, &result.request);

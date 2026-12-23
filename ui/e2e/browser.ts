@@ -9,7 +9,7 @@ export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const APP = inject('app');
 
 export async function api<T = unknown>(path: string, method = 'GET', body?: unknown): Promise<T> {
-  const res = await fetch(APP + '/api' + path, { method, headers: { 'X-Hermes': '1', 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const res = await fetch(APP + '/api' + path, { method, headers: { 'X-Hermaion': '1', 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${await res.text()}`);
   return (await res.json()) as T;
 }
@@ -68,7 +68,7 @@ export class Tab {
   async viewer(raw: string, tab: 'raw' | 'pretty' = 'raw') {
     const { id } = await api<{ id: number }>('/send', 'POST', { target: { scheme: 'http', host: 'a.lab.local', port: 80 }, raw_b64: b64(raw), update_content_length: false, http2: false });
     await this.goto('/');
-    await this.page.evaluate((t) => localStorage.setItem('hermes.tab.view', t), tab);
+    await this.page.evaluate((t) => localStorage.setItem('hermaion.tab.view', t), tab);
     await this.goto('/');
     await this.page.locator(`[data-id="${id}"]`).click();
     await this.content('request text').waitFor();

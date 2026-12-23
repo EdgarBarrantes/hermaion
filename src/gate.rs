@@ -1,4 +1,4 @@
-//! Checks made before Hermes itself sends anything: a sane target (rule 9), never Hermes'
+//! Checks made before Hermaion itself sends anything: a sane target (rule 9), never Hermaion's
 //! own listeners (rule 8) and, for sends asked for over MCP, the scope (rule 4).
 
 use std::io::ErrorKind;
@@ -25,7 +25,7 @@ pub fn check_target(target: &Target) -> Result<Target, ActionError> {
         return Err(invalid("target.host is empty"));
     }
     // The sender's own rule, asked before anything is sent instead of once per request.
-    if !hermes_sender::Target::new(hermes_sender::Scheme::Http, target.host.as_str(), 1)
+    if !hermaion_sender::Target::new(hermaion_sender::Scheme::Http, target.host.as_str(), 1)
         .has_valid_host()
     {
         return Err(invalid(
@@ -73,7 +73,7 @@ pub async fn refuse_self(
 ) -> Result<Checked, CheckError> {
     let own = |what: &str| {
         CheckError::Refused(refused(format!(
-            "{what} is one of Hermes' own listeners; Hermes never sends to itself"
+            "{what} is one of Hermaion's own listeners; Hermaion never sends to itself"
         )))
     };
     let resolve = async |host: &str, port: u16, what: &str| {
@@ -145,7 +145,7 @@ impl ScopeGate {
 
     pub fn check(&self, raw: &[u8], updates_length: bool) -> Result<(), ActionError> {
         let t = &self.target;
-        let (head, body) = hermes_sender::split_message(raw);
+        let (head, body) = hermaion_sender::split_message(raw);
         let single = is_single_request(head, body, updates_length);
         if self.path_matters && !single {
             return Err(refused(

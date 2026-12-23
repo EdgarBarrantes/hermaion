@@ -1,13 +1,13 @@
-# Hermes practice lab
+# Hermaion practice lab
 
 **This app is deliberately vulnerable.** It exists so you can practise web security testing with
-Hermes offline, on your own machine. It listens on `127.0.0.1` only (hard-coded), refuses any
+Hermaion offline, on your own machine. It listens on `127.0.0.1` only (hard-coded), refuses any
 `Host` that is not `localhost`, `127.0.0.1` or `[::1]`, keeps everything in memory, never writes
 or reads your files, never runs a command and never makes a connection. Do not reuse its code.
 
 ## Run
 
-`hermes learn` runs it for you. To run it alone you need Node 24, and no packages:
+`hermaion learn` runs it for you. To run it alone you need Node 24, and no packages:
 
 ```sh
 node lab/server.mjs                                   # free ports

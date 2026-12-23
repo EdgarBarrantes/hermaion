@@ -91,10 +91,10 @@ pub async fn accept(listener: &TcpListener, log: &Throttle) -> (TcpStream, Socke
 
 /// Answer a connection over the proxy's limit and close it.
 pub async fn refuse(mut tcp: TcpStream, message: String) {
-    let body = format!("Hermes: {message}\n");
+    let body = format!("Hermaion: {message}\n");
     let reply = format!(
         "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain; charset=utf-8\r\n\
-         Content-Length: {}\r\nConnection: close\r\nX-Hermes-Error: 1\r\n\r\n{body}",
+         Content-Length: {}\r\nConnection: close\r\nX-Hermaion-Error: 1\r\n\r\n{body}",
         body.len()
     );
     // Closing with unread input resets the connection and can lose the answer, so what the

@@ -2,7 +2,7 @@
 @font-face { font-family: 'Atkinson Mono'; font-weight: 200 800; font-display: swap; src: url('@fontsource-variable/atkinson-hyperlegible-mono/files/atkinson-hyperlegible-mono-latin-wght-normal.woff2') format('woff2'); unicode-range: U+0000-00FF, U+2000-206F, U+20AC, U+2122, U+2190-2193; }
 @font-face { font-family: 'Atkinson Mono'; font-weight: 200 800; font-display: swap; src: url('@fontsource-variable/atkinson-hyperlegible-mono/files/atkinson-hyperlegible-mono-latin-ext-wght-normal.woff2') format('woff2'); unicode-range: U+0100-02BA, U+1E00-1E9F; }
 
-/* Hermes carries messages, so colour means direction: what goes out is saffron,
+/* Hermaion carries messages, so colour means direction: what goes out is saffron,
    what comes back is teal, and anything held in your hand is rose. */
 :root {
   color-scheme: dark;

@@ -21,8 +21,8 @@ function index(ctx) {
 <p>In every lesson you break something, see why it broke, and learn how to fix it. Solved so far: <strong>${done(EXERCISES)} of ${EXERCISES.length}</strong> exercises. This count is kept until the lab stops.</p>
 <h2>Before you start</h2>
 ${items('ol', [
-    'Start Hermes, open **Settings** and press **Launch browser**. Open this page in that browser.',
-    'Click around the shop. The requests appear in **History** in Hermes.',
+    'Start Hermaion, open **Settings** and press **Launch browser**. Open this page in that browser.',
+    'Click around the shop. The requests appear in **History** in Hermaion.',
     'Know two keys: in History, `r` sends a request to the Repeater, where you change and resend it. `i` sends it to the Intruder, which tries many values.',
   ])}
 <p>New to all of this? Take them in this order: A05, A01, A07, A04, A08, A10, A06, A02, A09, A03.</p>

@@ -1,4 +1,4 @@
-// The held queue, kept in step with Hermes. Each `intercept.changed` event is one change with a
+// The held queue, kept in step with Hermaion. Each `intercept.changed` event is one change with a
 // number (`seq`); the queue is loaded whole only at the start, after a reconnect, or when a
 // number is missing.
 import type { InterceptState, InterceptStep } from '../lib/types';
@@ -73,7 +73,7 @@ export class QueueSync {
   }
 
   /**
-   * The socket closed. `seq` and the item ids start again when Hermes restarts, so nothing
+   * The socket closed. `seq` and the item ids start again when Hermaion restarts, so nothing
    * held is compared with what comes after.
    */
   forget() {
@@ -84,7 +84,7 @@ export class QueueSync {
     this.set(emptyQueue());
   }
 
-  /** After a reconnect. Hermes may have restarted, so nothing held here is compared with it. */
+  /** After a reconnect. Hermaion may have restarted, so nothing held here is compared with it. */
   restart(): Promise<void> {
     this.known = false;
     this.buffer = [];

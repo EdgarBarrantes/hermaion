@@ -1,5 +1,5 @@
-//! The practice lab, carried in the binary: `hermes learn` writes it to the data folder and
-//! runs it with Node. It listens on loopback only and ends with Hermes.
+//! The practice lab, carried in the binary: `hermaion learn` writes it to the data folder and
+//! runs it with Node. It listens on loopback only and ends with Hermaion.
 
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;

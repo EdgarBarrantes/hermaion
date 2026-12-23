@@ -1,6 +1,6 @@
 //! Rule 2: any web page the user opens can send requests to this listener, so it only
 //! answers those addressed to it by its own name, not sent by another site, and (for all of
-//! `/api` but the certificate downloads and the events socket) carrying `X-Hermes: 1`, which
+//! `/api` but the certificate downloads and the events socket) carrying `X-Hermaion: 1`, which
 //! a page cannot add to a request for another origin. The table is in docs/ARCHITECTURE.md.
 
 use std::net::{IpAddr, SocketAddr};
@@ -69,7 +69,7 @@ fn check(app_addr: SocketAddr, req: &Request) -> Result<(), &'static str> {
             b"none" if !events => {}
             _ => {
                 return Err(
-                    "requests from other pages are refused; to open Hermes, type its address",
+                    "requests from other pages are refused; to open Hermaion, type its address",
                 );
             }
         }
@@ -80,10 +80,10 @@ fn check(app_addr: SocketAddr, req: &Request) -> Result<(), &'static str> {
         || read && !(path == "/api" || path.starts_with("/api/"))
         || read && matches!(path, "/api/ca.pem" | "/api/ca.der")
         || events;
-    let mut marks = req.headers().get_all("x-hermes").iter();
+    let mut marks = req.headers().get_all("x-hermaion").iter();
     let marked = marks.next().is_some_and(|v| v == "1") && marks.next().is_none();
     if !exempt && !marked {
-        return Err("this request needs the header X-Hermes: 1");
+        return Err("this request needs the header X-Hermaion: 1");
     }
     Ok(())
 }

@@ -37,7 +37,7 @@ export function setUi(tab: RepeaterTab, patch: Partial<TabUi>) {
 let unmigrated = false;
 /** Earlier versions kept the switches in this browser. Moves them into the tabs, once. */
 function migrate() {
-  const stored = localStorage.getItem('hermes.repeater');
+  const stored = localStorage.getItem('hermaion.repeater');
   if (stored === null) return;
   let old: Record<number, Partial<TabUi>> = {};
   try {
@@ -82,7 +82,7 @@ async function put() {
   do {
     dirty = false;
     if ((await attempt(api.setTabs($state.snapshot(rep.tabs)))) && unmigrated) {
-      localStorage.removeItem('hermes.repeater');
+      localStorage.removeItem('hermaion.repeater');
       unmigrated = false;
     }
   } while (dirty);
@@ -113,7 +113,7 @@ export async function newTab(init?: Partial<RepeaterTab>, http2 = false) {
     id,
     name: init?.name ?? `Request ${id}`,
     target,
-    raw_b64: init?.raw_b64 ?? bytesToB64(utf8(`GET / HTTP/1.1\r\nHost: ${authority(target)}\r\nUser-Agent: Hermes\r\n\r\n`)),
+    raw_b64: init?.raw_b64 ?? bytesToB64(utf8(`GET / HTTP/1.1\r\nHost: ${authority(target)}\r\nUser-Agent: Hermaion\r\n\r\n`)),
     history: init?.history ?? [],
     update_length: init?.update_length ?? true,
     http2,

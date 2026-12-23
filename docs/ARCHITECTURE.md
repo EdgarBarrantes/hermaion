@@ -1,6 +1,6 @@
-# Hermes: architecture and API contract
+# Hermaion: architecture and API contract
 
-Hermes is a local web security testing toolkit for Linux: an intercepting proxy with history,
+Hermaion is a local web security testing toolkit for Linux: an intercepting proxy with history,
 a repeater, an intruder, a decoder and an MCP server, in one binary. It is a learning tool for
 labs and for targets the user is allowed to test.
 
@@ -9,7 +9,7 @@ from it, change this file in the same piece of work and say so in the report.
 
 ## Shape
 
-One Rust process, `hermes`, with two loopback listeners:
+One Rust process, `hermaion`, with two loopback listeners:
 
 | Listener | Default | What |
 |---|---|---|
@@ -17,28 +17,28 @@ One Rust process, `hermes`, with two loopback listeners:
 | App | `127.0.0.1:9081` | Embedded web UI at `/`, REST at `/api`, events at `/api/events` (WebSocket), MCP at `/mcp` |
 
 No desktop toolkit: the UI is a web app embedded in the binary and opened in a browser
-(`hermes --open` starts Chrome in app mode). That keeps it usable over SSH with a port forward.
+(`hermaion --open` starts Chrome in app mode). That keeps it usable over SSH with a port forward.
 
 ```
-hermes/
-  Cargo.toml            the `hermes` binary crate
+hermaion/
+  Cargo.toml            the `hermaion` binary crate
   src/
     main.rs             CLI (clap), config, start up
     ca.rs               root CA (rcgen), leaf certificates cached per host
     proxy/              listener, CONNECT, TLS interception, HTTP/1.1 + h2, WebSocket relay
     intercept.rs        the queue of held messages
-    app.rs, lib.rs      shared state and start up (a lib, so tests run Hermes in process)
+    app.rs, lib.rs      shared state and start up (a lib, so tests run Hermaion in process)
     exchange.rs         one request and response: recording, rules, intercept
     budget.rs           the memory bodies share while they are recorded
     model.rs, codec.rs, events.rs
     store.rs            SQLite (rusqlite, bundled), one file per project
     scope.rs            scope rules
     rules.rs            match and replace
-    lab.rs              the practice lab, embedded: `hermes learn` unpacks it and runs it with Node
-    intruder.rs         attacks (runs the engine from hermes-sender, stores results)
+    lab.rs              the practice lab, embedded: `hermaion learn` unpacks it and runs it with Node
+    intruder.rs         attacks (runs the engine from hermaion-sender, stores results)
     api/                axum routes, events, embedded UI
     mcp.rs              MCP server over the same functions the API uses
-  crates/hermes-sender/ library, no knowledge of the app: raw request sender (bytes as given, over
+  crates/hermaion-sender/ library, no knowledge of the app: raw request sender (bytes as given, over
                         TCP or TLS, HTTP/1.1 and h2), response reader, Content-Length update,
                         intruder position parsing and the four payload modes
   ui/                   Svelte 5 + Vite + TypeScript, built to ui/dist
@@ -48,26 +48,26 @@ hermes/
 ```
 
 Stack: tokio, hyper 1 (HTTP/2), rustls (ring), rcgen, rusqlite (bundled), axum, serde, clap,
-rust-embed. The proxy's HTTP/1.1 and WebSocket handling is Hermes' own code on the raw bytes, so
+rust-embed. The proxy's HTTP/1.1 and WebSocket handling is Hermaion's own code on the raw bytes, so
 what was sent is what is stored and forwarded (tokio-tungstenite is used by the tests). UI: Svelte 5, Vite, TypeScript, CodeMirror 6. No telemetry, no network calls
 other than the traffic the user sends.
 
-`hermes learn` also runs the lab: written to `lab/` in the data folder at every start, on
+`hermaion learn` also runs the lab: written to `lab/` in the data folder at every start, on
 127.0.0.1:9082 and 9083, or on free ports if one of those is taken. It is a child process that ends
-when its stdin closes, so it never outlives Hermes. Only the lab needs Node.
+when its stdin closes, so it never outlives Hermaion. Only the lab needs Node.
 
-Data lives in `~/.local/share/hermes/`: `ca/` (root key and certificate, key mode 0600) and
+Data lives in `~/.local/share/hermaion/`: `ca/` (root key and certificate, key mode 0600) and
 `projects/<name>.db`. `--project <name>` picks the project, default `default`.
 `--data-dir`, `--proxy-addr`, `--app-addr` override the defaults; `--allow-remote` permits a
 non-loopback proxy address. `ca/` and `projects/` are set to 0700 and the files in `projects/`
 to 0600 at every start. A missing, damaged or mismatched half of the CA stops the start with an
-explanation: Hermes never replaces a CA by itself.
+explanation: Hermaion never replaces a CA by itself.
 
 Connections: the soft limit on open files is raised to the hard one. The proxy serves at most
 `max_proxy_connections` at once (default 512, lowered to (limit - 320) / 2 when the limit on open
 files is small) and answers further ones 503, or just closes them while 32 such answers are
 already going out. The app listener has its own budget of 128; further ones wait. On Ctrl-C or
-SIGTERM Hermes stops accepting, gives exchanges under way 2 s, writes out the history and exits
+SIGTERM Hermaion stops accepting, gives exchanges under way 2 s, writes out the history and exits
 0. Leaf certificates are made only for DNS host names and IP addresses, never wildcards (any
 other name gets a TLS alert), and the last 1024 used are kept.
 
@@ -79,29 +79,29 @@ other name gets a TLS alert), and the last 1024 used are kept.
    app listener (UI, API, MCP) refuses to bind a non-loopback address whatever the flags say: use
    an SSH port forward. A client that reaches the proxy from a non-loopback address may not reach
    loopback, link-local or the machine's own addresses through it (403, nothing recorded); with an
-   upstream proxy, a name Hermes cannot resolve is refused to such a client too.
+   upstream proxy, a name Hermaion cannot resolve is refused to such a client too.
 2. **The app listener defends itself against web pages.** Any page the user opens can send
    requests to `127.0.0.1:9081`, and must neither read from it nor make it work. Every request,
    on every route, needs exactly one `Host` that is the app address (`127.0.0.1`, `localhost` or
    `[::1]`, with the port in plain digits), no `Origin` but the app's own, and no
-   `Sec-Fetch-Site` but `same-origin` or `none` (so a link to Hermes on another page answers 403:
+   `Sec-Fetch-Site` but `same-origin` or `none` (so a link to Hermaion on another page answers 403:
    type the address). On top of that:
 
    | Route | Also needed |
    |---|---|
-   | everything under `/api`, `GET` and unknown routes included | `X-Hermes: 1` |
+   | everything under `/api`, `GET` and unknown routes included | `X-Hermaion: 1` |
    | `GET /api/ca.pem`, `GET /api/ca.der` (plain downloads) | nothing |
    | `GET /api/events` (a WebSocket cannot carry custom headers) | `Sec-Fetch-Site`, when sent, is `same-origin` |
    | `/mcp` | `Content-Type: application/json` (a page would need a preflight, which fails) |
    | `GET` of the UI's files | nothing |
-   | any other method anywhere else | `X-Hermes: 1` |
+   | any other method anywhere else | `X-Hermaion: 1` |
 
    A refusal is a 403 (415 for the content type on `/mcp`). Every answer carries
    `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy: same-origin` and
    `X-Frame-Options: DENY`; answers of `/api` and `/mcp` also `Cache-Control: no-store`. No CORS
    headers are ever sent. A 500 says "internal error" only; the detail is in the log.
-3. **The proxy never proxies to its own app listener** and never intercepts it. On Hermes' own
-   ports every link-local address is refused, and with an upstream proxy so is a name Hermes
+3. **The proxy never proxies to its own app listener** and never intercepts it. On Hermaion's own
+   ports every link-local address is refused, and with an upstream proxy so is a name Hermaion
    cannot resolve itself.
 4. **Active tools respect scope when driven by MCP.** `send_request` and intruder attacks started
    over MCP are refused when the target is out of scope, and refused altogether while the scope
@@ -115,7 +115,7 @@ other name gets a TLS alert), and the last 1024 used are kept.
    records whether verification would have passed. With the `verify_upstream_tls` setting on,
    bad certificates are refused.
 7. **Tests talk to localhost only.**
-8. **Hermes never sends to itself.** Repeater, intruder and MCP sends refuse the proxy and app
+8. **Hermaion never sends to itself.** Repeater, intruder and MCP sends refuse the proxy and app
    listeners' own addresses (every loopback spelling of them), as the proxy does. The name is
    resolved once: the send connects to the addresses that were checked. A name without an address
    fails there (`/send`: a flow with `error`; an attack: 400), except behind an upstream proxy, which
@@ -156,7 +156,7 @@ What the proxy changes on its own, and nothing else:
 
 - The request line of a plain proxy request is rewritten from absolute-form to origin-form, and
   `Proxy-Connection` / `Proxy-Authorization` are removed; the stored head is what was sent.
-- `Expect: 100-continue` is answered by Hermes itself (the header is still forwarded).
+- `Expect: 100-continue` is answered by Hermaion itself (the header is still forwarded).
 - Chunk boundaries and chunk extensions are not kept; the body is re-chunked.
 - HTTP/2 (both sides; offered to the client only when the server chose it): header names are
   lowercase, repeated headers are grouped by name, `Cookie` lines are joined with `; `, and the
@@ -168,7 +168,7 @@ What the proxy changes on its own, and nothing else:
 In a CONNECT tunnel TLS is intercepted; a payload that starts like an HTTP request (browsers do
 this for `ws://`) is handled as HTTP; anything else is relayed untouched and not recorded. A
 client that rejects the certificate (a TLS alert `unknown_ca`, `bad_certificate` or
-`certificate_unknown`) leaves a `CONNECT` flow whose `error` asks whether the Hermes CA is trusted.
+`certificate_unknown`) leaves a `CONNECT` flow whose `error` asks whether the Hermaion CA is trusted.
 Any other handshake failure leaves one with the plain reason, and a client that just closes the
 connection before its first request, as browsers do with spare ones, leaves nothing.
 
@@ -208,7 +208,7 @@ type FlowDetail = Flow & {
 type WsMessage = { id: number; flow_id: number; ts: number; dir: "out" | "in";
                    opcode: "text" | "binary" | "ping" | "pong" | "close"
                          | "other"      // a reserved opcode (3-7, 11-15)
-                         | "notice";    // text by Hermes about the recording, never on the wire
+                         | "notice";    // text by Hermaion about the recording, never on the wire
                    data_b64: string;    // the recorded payload; in an event its first 4096 bytes
                    len: number;         // true payload length, inflated
                    stored: number };    // bytes recorded: less than len = cut when recorded
@@ -471,7 +471,7 @@ Loading the state, at the start and in case 3:
 `PUT /intercept` answers with a state too. Take it only when its `seq` is not below S; the
 event of the change comes anyway, so ignoring the answer is fine.
 
-**`seq` starts over when Hermes restarts**, and so do the ids of held items. When the socket closes, for
+**`seq` starts over when Hermaion restarts**, and so do the ids of held items. When the socket closes, for
 whatever reason, forget the state and its `seq`, reconnect and load as at the start: a number
 from the old connection must never be compared with one from the new.
 
@@ -493,11 +493,11 @@ no events; no state is lost by it.
 |---|---|---|
 | 4008 | the subscriber was too slow, events were lost | reconnect now, reload everything |
 | 4009 | 32 subscribers are connected already | tell the user, retry after some seconds |
-| any other, or none | Hermes stopped, or the connection broke | reconnect with a growing delay, reload everything |
+| any other, or none | Hermaion stopped, or the connection broke | reconnect with a growing delay, reload everything |
 
 ## Limits
 
-What a page or a server can make Hermes hold or store, and what happens at the limit. Traffic is
+What a page or a server can make Hermaion hold or store, and what happens at the limit. Traffic is
 always relayed whole; only the record is cut, and says so.
 
 | What | Limit | Then |
@@ -517,19 +517,19 @@ always relayed whole; only the record is cut, and says so.
 | Events waiting for one subscriber | 4 MiB, 5 s | disconnected |
 | Event subscribers | 32 | closed with code 4009 |
 
-## Framing, timeouts and Hermes' own answers
+## Framing, timeouts and Hermaion's own answers
 
 The proxy must never give bytes to the wrong request or host, must hang on nobody, and must send
 what the user edited. The full reasoning is at the top of `src/proxy/h1.rs`.
 
 ### Where a message ends
 
-Heads are forwarded byte for byte; bodies are read by Hermes' own view of where they end, so
+Heads are forwarded byte for byte; bodies are read by Hermaion's own view of where they end, so
 that view must never differ from what a peer makes of the same bytes.
 
 1. One reading, the most lenient: framing headers are found the way the most forgiving peer
    would find them (a line ends at CRLF, bare LF or bare CR; whitespace around a name and folded
-   lines count). No peer sees a `Content-Length` or a `chunked` that Hermes missed.
+   lines count). No peer sees a `Content-Length` or a `chunked` that Hermaion missed.
 2. Odd framing is forwarded unchanged and no connection is reused after it. Odd means: a bare LF
    or CR, a folded line, a name not directly before its colon, a line without a colon, a
    `Transfer-Encoding` that is not the one word `chunked`, or a `Transfer-Encoding` beside a
@@ -538,7 +538,7 @@ that view must never differ from what a peer makes of the same bytes.
    is delivered by the reading that ends first, then the client connection is closed. A response
    read until the server closes always closes the client connection.
 3. Refused, because no reading is safe: a `Content-Length` that is not plain digits or two that
-   differ; a chunked body that is not well formed (Hermes decodes chunks, so it cannot pass
+   differ; a chunked body that is not well formed (Hermaion decodes chunks, so it cannot pass
    malformed ones on); a response with a length beside a `chunked` that not every client would
    read as chunked; a 101 to a request that asked for no upgrade. To send such things on purpose,
    edit the request in Intercept or use Repeater: both write raw bytes.
@@ -557,7 +557,7 @@ method fails after that, the answer is a 502 that says the request was not sent 
 An edited message is written exactly as given: no header added or corrected, no line ending
 changed, no transfer coding applied whatever the head says, and it is stored as given. (With an
 upstream proxy, a plain HTTP request line is still made absolute-form, which that proxy needs.)
-Hermes reads the result the lenient way only to decide what happens next: unless it is plainly
+Hermaion reads the result the lenient way only to decide what happens next: unless it is plainly
 framed (clean head, body exactly as long as the head says), the connection it went to is closed
 after the exchange. Over HTTP/2 the head is turned into fields, and one that cannot be is left
 out (response) or fails the flow (request).
@@ -591,15 +591,15 @@ one that is idle between requests or stops part way through a request head for
 `client_idle_timeout_s`. A request being answered is never timed, however long the answer takes,
 and neither is a WebSocket (`/api/events`).
 
-### Hermes' own answers
+### Hermaion's own answers
 
-Every answer Hermes makes itself has `X-Hermes-Error: 1` and a `text/plain` body starting with
-`Hermes: `, and the flow, where there is one, carries the reason in `error`.
+Every answer Hermaion makes itself has `X-Hermaion-Error: 1` and a `text/plain` body starting with
+`Hermaion: `, and the flow, where there is one, carries the reason in `error`.
 
 | Status | When |
 |---|---|
 | 400 | request framing that cannot be read: an unreadable `Content-Length`, malformed chunks, a body that cannot be read |
-| 403 | the target is one of Hermes' own listeners (also behind an upstream proxy, also by another name for this machine) |
+| 403 | the target is one of Hermaion's own listeners (also behind an upstream proxy, also by another name for this machine) |
 | 408 | the client stalled in a request head or body |
 | 431 | a request head over 256 KiB |
 | 502 | connecting failed, the server closed without a response, the response was refused (rule 3 above), dropped in Intercept, or the request was not sent a second time |
@@ -608,7 +608,7 @@ Every answer Hermes makes itself has `X-Hermes-Error: 1` and a `text/plain` body
 
 ## MCP
 
-Streamable HTTP at `http://127.0.0.1:9081/mcp`, and `hermes mcp` as a stdio bridge to a running
+Streamable HTTP at `http://127.0.0.1:9081/mcp`, and `hermaion mcp` as a stdio bridge to a running
 instance for clients that only speak stdio. Tools (thin wrappers over the same functions as REST):
 
 `status`, `list_flows`, `get_flow` (text view with size limits, binary summarised), `search_flows`,
@@ -617,7 +617,7 @@ instance for clients that only speak stdio. Tools (thin wrappers over the same f
 `intruder_start` (scope enforced), `intruder_results`, `intruder_stop`, `encode_decode`
 (url, base64, hex, html, jwt decode, hashes), `list_ws_messages`.
 
-An error inside Hermes is told to a model as such, with what it can do (try once more, then tell the
+An error inside Hermaion is told to a model as such, with what it can do (try once more, then tell the
 user); the detail is in the log only, as with REST.
 
 Tool results are compact text or JSON sized for a model's context: bodies cut at a stated limit

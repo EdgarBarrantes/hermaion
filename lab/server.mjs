@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Hermes practice lab: a DELIBERATELY VULNERABLE fictional shop. Loopback only.
+// Hermaion practice lab: a DELIBERATELY VULNERABLE fictional shop. Loopback only.
 import http from 'node:http';
 import https from 'node:https';
 import { selfSigned } from './lib/cert.mjs';
@@ -14,7 +14,7 @@ function parseArgs(argv) {
   const ports = { 'http-port': 0, 'https-port': 0 };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--until-stdin-closes') {
-      // Started by Hermes: when Hermes ends, in whatever way, so does this.
+      // Started by Hermaion: when Hermaion ends, in whatever way, so does this.
       process.stdin.on('end', () => process.exit(0)).resume();
       continue;
     }

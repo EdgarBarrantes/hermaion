@@ -135,7 +135,7 @@ describe('a refused start', () => {
     return [intr.targetError?.text ?? null, app.toasts.length];
   };
   it('for its target stays beside the field', async () => {
-    for (const m of ['target.host must be a host name (… its xn-- form)', 'cannot resolve nope.lab (the target): it has no address; nothing was sent', "the target is one of Hermes' own listeners; Hermes never sends to itself"]) expect(await refuse(m)).toEqual([m, 0]);
+    for (const m of ['target.host must be a host name (… its xn-- form)', 'cannot resolve nope.lab (the target): it has no address; nothing was sent', "the target is one of Hermaion's own listeners; Hermaion never sends to itself"]) expect(await refuse(m)).toEqual([m, 0]);
   });
   it('for anything else is a toast', async () => {
     expect(await refuse('positions are out of order')).toEqual([null, 1]);

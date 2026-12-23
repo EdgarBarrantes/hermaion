@@ -1,6 +1,6 @@
 //! What a scope rule covers, whatever spelling a request uses.
 
-use hermes::scope::{CompiledScope, Scope, ScopeRule};
+use hermaion::scope::{CompiledScope, Scope, ScopeRule};
 
 fn rule(host: &str, path: &str) -> ScopeRule {
     ScopeRule {

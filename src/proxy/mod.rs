@@ -26,7 +26,7 @@ use crate::listen::{self, Throttle};
 use h1::{ClientReader, ClientWriter, Next, Tunnel, Upstream};
 use upstream::{Alpn, Io};
 
-/// How long exchanges under way may take to finish when Hermes stops.
+/// How long exchanges under way may take to finish when Hermaion stops.
 const GRACE: Duration = Duration::from_secs(2);
 
 /// Accept until `stop` is signalled, within the connection budget; then give exchanges under
@@ -349,7 +349,7 @@ async fn intercept_tls(
             let mut ex = Exchange::new(app, "proxy", "https", &host, port, head.as_bytes());
             ex.fail(refusal.unwrap_or_else(|| {
                 let hint = match ended {
-                    ClientEnd::Distrusts => " (is the Hermes CA trusted?)",
+                    ClientEnd::Distrusts => " (is the Hermaion CA trusted?)",
                     _ => "",
                 };
                 format!("TLS handshake with the client failed{hint}: {e}")

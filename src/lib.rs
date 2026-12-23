@@ -1,4 +1,4 @@
-//! Hermes: a local intercepting proxy for security study. See docs/ARCHITECTURE.md.
+//! Hermaion: a local intercepting proxy for security study. See docs/ARCHITECTURE.md.
 
 pub mod actions;
 pub mod api;
@@ -42,24 +42,24 @@ pub struct Config {
     pub allow_remote: bool,
 }
 
-/// `$XDG_DATA_HOME/hermes`, or `~/.local/share/hermes`.
+/// `$XDG_DATA_HOME/hermaion`, or `~/.local/share/hermaion`.
 pub fn default_data_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
-    Some(base.join("hermes"))
+    Some(base.join("hermaion"))
 }
 
-pub struct Hermes {
+pub struct Hermaion {
     pub app: Arc<App>,
     proxy: JoinHandle<()>,
     web: JoinHandle<()>,
     stop: watch::Sender<bool>,
 }
 
-impl Hermes {
-    pub async fn start(config: Config) -> Result<Hermes> {
+impl Hermaion {
+    pub async fn start(config: Config) -> Result<Hermaion> {
         let name = &config.project;
         if name.is_empty()
             || name.starts_with('.')
@@ -75,7 +75,7 @@ impl Hermes {
             bail!(
                 "{app_addr} is not a loopback address. The UI, API and MCP listener has no \
                  password and only listens on this machine, also with --allow-remote. To use \
-                 Hermes from another machine, forward the port over SSH: \
+                 Hermaion from another machine, forward the port over SSH: \
                  ssh -L {0}:127.0.0.1:{0} user@this-machine",
                 app_addr.port()
             );
@@ -98,7 +98,7 @@ impl Hermes {
         let bind = async |addr| {
             TcpListener::bind(addr).await.map_err(|e| match e.kind() {
                 std::io::ErrorKind::AddrInUse => anyhow::anyhow!(
-                    "{addr} is in use: is Hermes running already? Stop it first, or pick \
+                    "{addr} is in use: is Hermaion running already? Stop it first, or pick \
                          other ports with --proxy-addr and --app-addr"
                 ),
                 _ => anyhow::Error::new(e).context(format!("listening on {addr}")),
@@ -123,7 +123,7 @@ impl Hermes {
         let (stop, stopped) = watch::channel(false);
         let web = listen::AppListener::new(web);
         let served = app.clone();
-        Ok(Hermes {
+        Ok(Hermaion {
             proxy: tokio::spawn(proxy::run(app.clone(), proxy, stopped)),
             web: tokio::spawn(async move {
                 listen::serve(web, router, served).await;
@@ -151,7 +151,7 @@ fn remote_warning(proxy: SocketAddr, app: SocketAddr) -> String {
     format!(
         "WARNING: --allow-remote: the proxy listens on {proxy}, not only for this machine.\n  \
          It has no password. Anyone who can reach that address can:\n    \
-         - use Hermes as an open proxy to every other host this machine can reach (LAN and VPN \
+         - use Hermaion as an open proxy to every other host this machine can reach (LAN and VPN \
          included), from this machine's address\n    \
          - write into your history, and into the intercept queue while intercept is on\n  \
          Their requests to this machine itself (loopback, link-local, its own addresses) are \

@@ -11,9 +11,9 @@ use std::time::Duration;
 
 use common::*;
 use futures_util::StreamExt;
-use hermes::events::Events;
-use hermes::intercept::{Decision, Intercept, Kind, MAX_HELD_BYTES};
-use hermes::model::{Flow, StoredMessage};
+use hermaion::events::Events;
+use hermaion::intercept::{Decision, Intercept, Kind, MAX_HELD_BYTES};
+use hermaion::model::{Flow, StoredMessage};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 

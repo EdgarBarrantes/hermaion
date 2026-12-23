@@ -2,7 +2,7 @@
   import { describe, isEmpty } from '../lib/scope';
   import { dismissForeign, sc, undoForeign } from '../state/scope.svelte';
 
-  const WHO = { mcp: 'by an assistant over MCP', ui: 'in another Hermes window', mixed: 'elsewhere, more than once', unknown: 'elsewhere' };
+  const WHO = { mcp: 'by an assistant over MCP', ui: 'in another Hermaion window', mixed: 'elsewhere, more than once', unknown: 'elsewhere' };
   /** The lists can be long: the first few are named, the rest counted. */
   const SHOWN = 8;
 </script>

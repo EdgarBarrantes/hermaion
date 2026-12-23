@@ -1,4 +1,4 @@
-//! The Hermes root CA and the leaf certificates made with it.
+//! The Hermaion root CA and the leaf certificates made with it.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -113,8 +113,8 @@ impl ResolvesServerCert for Fixed {
 fn ca_params() -> CertificateParams {
     let mut p = CertificateParams::default();
     let mut dn = DistinguishedName::new();
-    dn.push(DnType::CommonName, "Hermes Root CA");
-    dn.push(DnType::OrganizationName, "Hermes (local testing proxy)");
+    dn.push(DnType::CommonName, "Hermaion Root CA");
+    dn.push(DnType::OrganizationName, "Hermaion (local testing proxy)");
     p.distinguished_name = dn;
     p.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
@@ -158,7 +158,7 @@ fn create_if_absent(cert_path: &Path, key_path: &Path) -> Result<()> {
     match (present(cert_path)?, present(key_path)?) {
         (true, true) => Ok(()),
         (true, false) => bail!(
-            "the CA key {key} is missing but the certificate {cert} is there. Hermes does not \
+            "the CA key {key} is missing but the certificate {cert} is there. Hermaion does not \
              replace a CA your browser may trust. Either put the key file back, or delete \
              {cert} to have a new CA made (then remove the old one from the browser and trust \
              the new one)."

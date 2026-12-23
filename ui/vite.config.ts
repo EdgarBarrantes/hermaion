@@ -32,7 +32,7 @@ export default defineConfig(async ({ command }) => {
   const mock = command === 'serve' && process.env.VITE_MOCK === '1';
   // The mock is imported only by the dev server, so no production bundle can contain it.
   if (mock) plugins.push((await import('./mock/plugin.ts')).mockBackend() as never);
-  const backend = process.env.HERMES_APP ?? '127.0.0.1:9081';
+  const backend = process.env.HERMAION_APP ?? '127.0.0.1:9081';
   return {
     plugins,
     server: {

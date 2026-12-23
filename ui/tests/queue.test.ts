@@ -1,11 +1,11 @@
-// The held queue kept by steps: it has to end equal to Hermes' own, whatever was lost or late.
+// The held queue kept by steps: it has to end equal to Hermaion's own, whatever was lost or late.
 import { describe, expect, it, vi } from 'vitest';
 import { applyStep, emptyQueue, QueueSync } from '../src/state/queue';
 import type { Flow, InterceptState, InterceptStep } from '../src/lib/types';
 
 const summary = (id: number) => ({ id, flow_id: id, kind: 'request' as const, summary: {} as Flow });
 
-/** Hermes' side: a queue that changes and says so. */
+/** Hermaion's side: a queue that changes and says so. */
 class Server {
   state = emptyQueue();
   ids = 0;
@@ -128,7 +128,7 @@ describe('loading', () => {
     expect(ids(sync.state)).toEqual(ids(server.state));
   });
 
-  it('after a reconnect takes the answer of a Hermes that counts from the start again', async () => {
+  it('after a reconnect takes the answer of a Hermaion that counts from the start again', async () => {
     let server = new Server();
     const sync = new QueueSync(async () => structuredClone(server.state), () => {});
     await sync.load();
@@ -154,7 +154,7 @@ describe('loading', () => {
     answers.shift()!();
     await flush();
     expect([sync.known, sync.state.seq, ids(sync.state)]).toEqual([false, 0, []]);
-    // A Hermes that counts from the start again: its low numbers are not "old".
+    // A Hermaion that counts from the start again: its low numbers are not "old".
     server = new Server();
     const again = sync.restart();
     answers.shift()!();

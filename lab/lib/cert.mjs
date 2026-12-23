@@ -17,7 +17,7 @@ const utcTime = (d) => bytes(0x17, d.toISOString().replace(/[-:T]/g, '').slice(2
 export function selfSigned() {
   const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const algorithm = seq(oid('2a8648ce3d040302')); // ecdsa-with-SHA256
-  const name = seq(tlv(0x31, seq(oid('550403'), bytes(0x0c, 'hermes-lab localhost'))));
+  const name = seq(tlv(0x31, seq(oid('550403'), bytes(0x0c, 'hermaion-lab localhost'))));
   const serial = randomBytes(8);
   serial[0] = (serial[0] & 0x3f) | 0x40;
   const extension = (id, value) => seq(oid(id), tlv(0x04, value));

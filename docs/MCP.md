@@ -1,22 +1,22 @@
-# Driving Hermes over MCP
+# Driving Hermaion over MCP
 
-Start Hermes (`hermes`), then point an MCP client at it. The app listener has to be running:
+Start Hermaion (`hermaion`), then point an MCP client at it. The app listener has to be running:
 the tools work on the live project.
 
 ## Claude Code
 
 ```sh
-claude mcp add --transport http hermes http://127.0.0.1:9081/mcp
+claude mcp add --transport http hermaion http://127.0.0.1:9081/mcp
 ```
 
 Use your `--app-addr` port if you changed it. `claude mcp list` shows whether it connects.
 
 ## Clients that only speak stdio
 
-`hermes mcp` bridges stdio to a running Hermes (add `--app-addr A` if it is not on the default):
+`hermaion mcp` bridges stdio to a running Hermaion (add `--app-addr A` if it is not on the default):
 
 ```json
-{ "mcpServers": { "hermes": { "command": "hermes", "args": ["mcp"] } } }
+{ "mcpServers": { "hermaion": { "command": "hermaion", "args": ["mcp"] } } }
 ```
 
 ## Tools
@@ -83,5 +83,5 @@ stateless 2026-07-28 revision and the `initialize` revisions back to 2024-11-05 
 Requests need `Content-Type: application/json`, the app's own `Host`, and no foreign `Origin`.
 There is no password: like the UI, `/mcp` trusts whoever can reach the loopback port.
 
-When something fails inside Hermes, the answer says only that, and what to do. The reason is in the
-log of the Hermes process.
+When something fails inside Hermaion, the answer says only that, and what to do. The reason is in the
+log of the Hermaion process.

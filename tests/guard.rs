@@ -54,7 +54,7 @@ async fn reads_need_the_header() {
                 "{method} {path}"
             );
         }
-        for wrong in ["X-Hermes: 0", "X-Hermes:", "X-Hermes: 1, 1"] {
+        for wrong in ["X-Hermaion: 0", "X-Hermaion:", "X-Hermaion: 1, 1"] {
             assert_eq!(
                 status(&ask(&env, "GET", path, &[wrong]).await),
                 403,
@@ -62,7 +62,7 @@ async fn reads_need_the_header() {
             );
         }
         assert_ne!(
-            status(&ask(&env, "GET", path, &["X-Hermes: 1"]).await),
+            status(&ask(&env, "GET", path, &["X-Hermaion: 1"]).await),
             403,
             "{path}"
         );
@@ -104,7 +104,7 @@ async fn other_sites_get_nothing() {
     for site in ["cross-site", "same-site", "Cross-Site", "what"] {
         let site = format!("Sec-Fetch-Site: {site}");
         for path in &routes {
-            let r = ask(&env, "GET", path, &[&site, "X-Hermes: 1"]).await;
+            let r = ask(&env, "GET", path, &[&site, "X-Hermaion: 1"]).await;
             assert_eq!(status(&r), 403, "{site} {path}");
         }
         let r = ask(
@@ -120,14 +120,14 @@ async fn other_sites_get_nothing() {
     let both = [
         "Sec-Fetch-Site: same-origin",
         "Sec-Fetch-Site: cross-site",
-        "X-Hermes: 1",
+        "X-Hermaion: 1",
     ];
     assert_eq!(status(&ask(&env, "GET", "/api/status", &both).await), 403);
     for site in ["Sec-Fetch-Site: same-origin", "Sec-Fetch-Site: none"] {
         assert_eq!(status(&ask(&env, "GET", "/", &[site]).await), 200);
         assert_eq!(status(&ask(&env, "GET", "/api/ca.pem", &[site]).await), 200);
         assert_eq!(
-            status(&ask(&env, "GET", "/api/status", &[site, "X-Hermes: 1"]).await),
+            status(&ask(&env, "GET", "/api/status", &[site, "X-Hermaion: 1"]).await),
             200
         );
     }
@@ -167,7 +167,7 @@ async fn events_socket() {
         let origin = format!("Origin: {origin}");
         assert_eq!(upgrade(&env, &[&origin]).await, 403, "{origin}");
         assert_eq!(
-            upgrade(&env, &[&origin, "X-Hermes: 1"]).await,
+            upgrade(&env, &[&origin, "X-Hermaion: 1"]).await,
             403,
             "{origin}"
         );
@@ -178,9 +178,9 @@ async fn events_socket() {
 async fn answers_stay_out_of_other_pages() {
     let env = start().await;
     for (path, headers) in [
-        ("/api/status", &["X-Hermes: 1"][..]),
+        ("/api/status", &["X-Hermaion: 1"][..]),
         ("/api/status", &[]),
-        ("/api/flows/99", &["X-Hermes: 1"]),
+        ("/api/flows/99", &["X-Hermaion: 1"]),
         ("/api/ca.pem", &[]),
         ("/api/ca.der", &[]),
         ("/mcp", &[]),
@@ -233,7 +233,7 @@ async fn internal_errors_say_nothing() {
         "/api/flows?q=x&search_bodies=1",
         "/api/sitemap",
     ] {
-        let r = ask(&env, "GET", path, &["X-Hermes: 1"]).await;
+        let r = ask(&env, "GET", path, &["X-Hermaion: 1"]).await;
         assert_eq!(status(&r), 500, "{path}");
         assert!(
             r.contains("internal error") && !r.contains("no such table"),
@@ -241,7 +241,7 @@ async fn internal_errors_say_nothing() {
         );
     }
     // The caller's own mistakes are still explained.
-    let r = ask(&env, "GET", "/api/flows?status=abc", &["X-Hermes: 1"]).await;
+    let r = ask(&env, "GET", "/api/flows?status=abc", &["X-Hermaion: 1"]).await;
     assert_eq!(status(&r), 400);
     assert!(r.contains("status must be"), "{r}");
 }
@@ -255,7 +255,7 @@ async fn scope_rules_that_mean_nothing_are_refused() {
     ] {
         let body = json!({"include": [], "exclude": [rule]}).to_string();
         let request = format!(
-            "PUT /api/scope HTTP/1.1\r\nHost: {}\r\nX-Hermes: 1\r\nContent-Type: application/json\r\n\
+            "PUT /api/scope HTTP/1.1\r\nHost: {}\r\nX-Hermaion: 1\r\nContent-Type: application/json\r\n\
              Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
             env.app,
             body.len()

@@ -113,7 +113,7 @@ fn row_to_flow(r: &Row) -> rusqlite::Result<Flow> {
     })
 }
 
-/// The store has been closed: Hermes is stopping.
+/// The store has been closed: Hermaion is stopping.
 #[derive(Debug)]
 pub struct Closed;
 
@@ -249,7 +249,7 @@ impl Meter {
                 msg.truncated = true;
             }
             Op::Ws { rows, .. } => {
-                // What Hermes says about the recording is short and worth keeping.
+                // What Hermaion says about the recording is short and worth keeping.
                 for row in rows.iter_mut().filter(|r| r.opcode != "notice") {
                     row.data = Vec::new();
                 }
@@ -520,7 +520,7 @@ impl Store {
         let disk = Arc::<Disk>::default();
         let meter = Meter::new(&conn, disk.clone());
         let writer = std::thread::Builder::new()
-            .name("hermes-store".into())
+            .name("hermaion-store".into())
             .spawn(move || write_loop(conn, rx, urgent_rx, events, meter))?;
         Ok(Arc::new(Store {
             tx,

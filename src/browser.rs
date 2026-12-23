@@ -1,5 +1,5 @@
 //! Starts Chrome: the testing browser (through the proxy, with its own profile) and the UI
-//! window. Neither is stopped with Hermes: they belong to the user.
+//! window. Neither is stopped with Hermaion: they belong to the user.
 
 use std::ffi::OsString;
 use std::io;
@@ -24,7 +24,7 @@ const NAMES: [&str; 4] = [
 
 /// Switch off what Chrome sends on its own (updates, account sync, component and model downloads,
 /// clock and AI feature checks, a connection to the search engine kept ready, questions to Google
-/// about the forms of a page): the testing browser would send it through Hermes and fill the
+/// about the forms of a page): the testing browser would send it through Hermaion and fill the
 /// history, the UI window straight out. With them an idle Chrome 159 sends nothing. The only
 /// protection among them is Safe Browsing's online lookup of the addresses visited; nothing here
 /// changes how pages are isolated or certificates are judged.
@@ -70,7 +70,7 @@ fn reachable(mut addr: SocketAddr) -> SocketAddr {
 }
 
 /// Arguments of the testing browser. The CA is trusted by its key and for this profile only;
-/// certificate errors that do not involve the Hermes CA still show.
+/// certificate errors that do not involve the Hermaion CA still show.
 pub fn proxied_args(profile: &Path, proxy: SocketAddr, ca_spki: &str, url: &str) -> Vec<OsString> {
     let mut args = vec![
         flag("--user-data-dir=", profile),
@@ -100,7 +100,7 @@ pub fn ui_args(profile: &Path, url: &str) -> Vec<OsString> {
     args
 }
 
-/// Start it in its own process group, so Ctrl-C on Hermes does not reach it. Returns the pid
+/// Start it in its own process group, so Ctrl-C on Hermaion does not reach it. Returns the pid
 /// and, if it ended almost at once, how.
 async fn spawn(program: &Path, args: &[OsString]) -> io::Result<(u32, Option<ExitStatus>)> {
     let mut child = Command::new(program)

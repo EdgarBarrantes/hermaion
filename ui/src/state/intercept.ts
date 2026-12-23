@@ -2,7 +2,7 @@
 import type { api } from '../lib/api';
 import type { HeldItem, InterceptItem } from '../lib/types';
 
-/** Item ids start again when Hermes restarts, so an id alone does not name a message. */
+/** Item ids start again when Hermaion restarts, so an id alone does not name a message. */
 export const sameHeld = (a: HeldItem, b: HeldItem) =>
   a.id === b.id && a.flow_id === b.flow_id && a.kind === b.kind && a.summary.ts === b.summary.ts && (!a.message || !b.message || a.message.raw_b64 === b.message.raw_b64);
 

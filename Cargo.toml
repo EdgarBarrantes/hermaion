@@ -1,5 +1,5 @@
 [package]
-name = "hermes"
+name = "hermaion"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
@@ -13,7 +13,7 @@ bytes = "1.12.2"
 clap = { version = "4.6.10", features = ["derive"] }
 flate2 = "1.1.11"
 futures-util = "0.3.34"
-hermes-sender = { path = "crates/hermes-sender" }
+hermaion-sender = { path = "crates/hermaion-sender" }
 http = "1.6.0"
 http-body-util = "0.1.5"
 hyper = { version = "1", features = ["http1", "http2", "client", "server"] }

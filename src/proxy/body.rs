@@ -61,7 +61,7 @@ pub enum Framing {
     UntilClose,
 }
 
-/// How Hermes reads a message, and whether another reader could see its end elsewhere.
+/// How Hermaion reads a message, and whether another reader could see its end elsewhere.
 /// The rule is at the top of `h1.rs`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Plan {
@@ -85,7 +85,7 @@ fn te_unclear(s: &head::Scan, length: Option<u64>) -> bool {
 }
 
 /// A request is read by its most lenient meaning and forwarded as it came; the error is
-/// for a length Hermes cannot read at all.
+/// for a length Hermaion cannot read at all.
 pub fn request_plan(h: &[u8]) -> io::Result<Plan> {
     let s = head::scan(h);
     let length = length(&s)?;
@@ -101,7 +101,7 @@ pub fn request_plan(h: &[u8]) -> io::Result<Plan> {
 }
 
 /// A response is read by the meaning that ends first among those a client could take, and
-/// refused when a client could end it before Hermes does.
+/// refused when a client could end it before Hermaion does.
 pub fn response_plan(method: &str, status: u16, h: &[u8]) -> io::Result<Plan> {
     let s = head::scan(h);
     if method.eq_ignore_ascii_case("HEAD") || status < 200 || status == 204 || status == 304 {

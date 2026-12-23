@@ -487,7 +487,7 @@ export function mockBackend(): Plugin {
       res.end(JSON.stringify(value));
     };
     const download = method === 'GET' && (url.pathname === '/ca.pem' || url.pathname === '/ca.der');
-    if (!download && req.headers['x-hermes'] !== '1') return reply(403, { error: 'This request needs the header X-Hermes: 1.' });
+    if (!download && req.headers['x-hermaion'] !== '1') return reply(403, { error: 'This request needs the header X-Hermaion: 1.' });
     if (download) {
       res.setHeader('Content-Type', 'application/x-pem-file');
       return res.end('-----BEGIN CERTIFICATE-----\nbW9jaw==\n-----END CERTIFICATE-----\n');
@@ -501,7 +501,7 @@ export function mockBackend(): Plugin {
   }
 
   return {
-    name: 'hermes-mock',
+    name: 'hermaion-mock',
     configureServer(server) {
       server.middlewares.use('/api', (req, res) => {
         handle(req, res).catch((e) => {

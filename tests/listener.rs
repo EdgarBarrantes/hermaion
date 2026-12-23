@@ -12,9 +12,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const BIN: &str = env!("CARGO_BIN_EXE_hermes");
+const BIN: &str = env!("CARGO_BIN_EXE_hermaion");
 
-/// The `hermes` binary on free ports. Killed by pid when dropped.
+/// The `hermaion` binary on free ports. Killed by pid when dropped.
 struct Proc {
     child: Child,
     proxy: SocketAddr,
@@ -49,13 +49,16 @@ impl Proc {
             .unwrap();
         // Made at once, so a failed start still stops the process.
         let unset = SocketAddr::from(([127, 0, 0, 1], 0));
-        let mut hermes = Proc {
+        let mut hermaion = Proc {
             child,
             proxy: unset,
             app: unset,
             stderr: Arc::default(),
         };
-        let (sink, err) = (hermes.stderr.clone(), hermes.child.stderr.take().unwrap());
+        let (sink, err) = (
+            hermaion.stderr.clone(),
+            hermaion.child.stderr.take().unwrap(),
+        );
         std::thread::spawn(move || {
             for line in BufReader::new(err).lines().map_while(Result::ok) {
                 let mut s = sink.lock().unwrap();
@@ -65,8 +68,8 @@ impl Proc {
                 }
             }
         });
-        let mut out = BufReader::new(hermes.child.stdout.take().unwrap());
-        let stderr = hermes.stderr.clone();
+        let mut out = BufReader::new(hermaion.child.stdout.take().unwrap());
+        let stderr = hermaion.stderr.clone();
         let mut next = |prefix: &str| {
             let mut line = String::new();
             out.read_line(&mut line).unwrap();
@@ -83,11 +86,11 @@ impl Proc {
                 .parse()
                 .unwrap()
         };
-        hermes.proxy = next("proxy");
-        hermes.app = next("ui");
+        hermaion.proxy = next("proxy");
+        hermaion.app = next("ui");
         // The last line of the banner: read it before the pipe is closed.
         out.read_line(&mut String::new()).unwrap();
-        hermes
+        hermaion
     }
 
     fn pid(&self) -> u32 {
@@ -98,7 +101,7 @@ impl Proc {
         exchange(
             self.app,
             &format!(
-                "GET /api/status HTTP/1.1\r\nHost: {}\r\nX-Hermes: 1\r\nConnection: close\r\n\r\n",
+                "GET /api/status HTTP/1.1\r\nHost: {}\r\nX-Hermaion: 1\r\nConnection: close\r\n\r\n",
                 self.app
             ),
         )
@@ -196,28 +199,28 @@ fn silent(to: SocketAddr, n: usize) -> Vec<TcpStream> {
 fn ui_answers_while_2000_silent_connections_sit_on_the_proxy() {
     let dir = tempfile::tempdir().unwrap();
     // The usual limit outside a tuned shell, and it cannot be raised.
-    let hermes = Proc::start(dir.path(), Some("1024:1024"));
-    let held = silent(hermes.proxy, 2000);
+    let hermaion = Proc::start(dir.path(), Some("1024:1024"));
+    let held = silent(hermaion.proxy, 2000);
     std::thread::sleep(Duration::from_millis(1500));
 
-    let status = hermes.status();
+    let status = hermaion.status();
     assert!(
         status.starts_with("HTTP/1.1 200"),
         "UI did not answer: {status:?}"
     );
-    let refused = exchange(hermes.proxy, &get("127.0.0.1:1"));
+    let refused = exchange(hermaion.proxy, &get("127.0.0.1:1"));
     assert!(
         refused.starts_with("HTTP/1.1 503") && refused.contains("too many connections"),
         "{refused:?}"
     );
     // Nothing spins while the listener is full.
-    let before = hermes.cpu_ticks();
+    let before = hermaion.cpu_ticks();
     std::thread::sleep(Duration::from_secs(1));
     assert!(
-        hermes.cpu_ticks() - before < 30,
+        hermaion.cpu_ticks() - before < 30,
         "busy while idle connections wait"
     );
-    let log = hermes.stderr.lock().unwrap().clone();
+    let log = hermaion.stderr.lock().unwrap().clone();
     assert!(!log.contains("Too many open files"), "{log}");
     assert!(log.lines().count() < 30, "log flood:\n{log}");
 
@@ -225,15 +228,15 @@ fn ui_answers_while_2000_silent_connections_sit_on_the_proxy() {
     drop(held);
     std::thread::sleep(Duration::from_millis(500));
     let origin = web("127.0.0.1:0", Duration::ZERO);
-    let res = exchange(hermes.proxy, &get(&origin.to_string()));
+    let res = exchange(hermaion.proxy, &get(&origin.to_string()));
     assert!(res.starts_with("HTTP/1.1 200"), "{res:?}");
 }
 
 #[test]
 fn soft_descriptor_limit_is_raised_to_the_hard_one() {
     let dir = tempfile::tempdir().unwrap();
-    let hermes = Proc::start(dir.path(), Some("1024:4096"));
-    let limits = std::fs::read_to_string(format!("/proc/{}/limits", hermes.pid())).unwrap();
+    let hermaion = Proc::start(dir.path(), Some("1024:4096"));
+    let limits = std::fs::read_to_string(format!("/proc/{}/limits", hermaion.pid())).unwrap();
     let line = limits
         .lines()
         .find(|l| l.starts_with("Max open files"))
@@ -245,12 +248,12 @@ fn soft_descriptor_limit_is_raised_to_the_hard_one() {
 #[test]
 fn accept_errors_neither_spin_nor_kill() {
     let dir = tempfile::tempdir().unwrap();
-    let hermes = Proc::start(dir.path(), None);
-    assert!(hermes.status().starts_with("HTTP/1.1 200"));
+    let hermaion = Proc::start(dir.path(), None);
+    assert!(hermaion.status().starts_with("HTTP/1.1 200"));
     let set = |limit: &str| {
         let ok = Command::new("prlimit")
             .args([
-                format!("--pid={}", hermes.pid()),
+                format!("--pid={}", hermaion.pid()),
                 format!("--nofile={limit}"),
             ])
             .status()
@@ -259,15 +262,15 @@ fn accept_errors_neither_spin_nor_kill() {
     };
     // Below what is already open: every accept now fails with EMFILE.
     set("3:1048576");
-    let held = silent(hermes.proxy, 20);
-    let held_app = silent(hermes.app, 5);
-    let before = hermes.cpu_ticks();
+    let held = silent(hermaion.proxy, 20);
+    let held_app = silent(hermaion.app, 5);
+    let before = hermaion.cpu_ticks();
     std::thread::sleep(Duration::from_secs(2));
     assert!(
-        hermes.cpu_ticks() - before < 40,
+        hermaion.cpu_ticks() - before < 40,
         "spinning on accept errors"
     );
-    let log = hermes.stderr.lock().unwrap().clone();
+    let log = hermaion.stderr.lock().unwrap().clone();
     assert!(
         log.matches("Too many open files").count() <= 8,
         "log flood:\n{log}"
@@ -276,7 +279,7 @@ fn accept_errors_neither_spin_nor_kill() {
     drop((held, held_app));
     std::thread::sleep(Duration::from_millis(1500));
     assert!(
-        hermes.status().starts_with("HTTP/1.1 200"),
+        hermaion.status().starts_with("HTTP/1.1 200"),
         "did not recover"
     );
 }
@@ -306,7 +309,7 @@ async fn connection_cap_is_a_setting() {
         .build()
         .unwrap()
         .put(env.url("/settings"))
-        .header("X-Hermes", "1")
+        .header("X-Hermaion", "1")
         .header("content-type", "application/json")
         .body(r#"{"max_proxy_connections": 0}"#)
         .send()
@@ -320,7 +323,7 @@ async fn connection_cap_is_a_setting() {
 #[tokio::test]
 async fn leaves_are_only_issued_for_host_names_and_addresses() {
     let env = common::start().await;
-    let ca = &env.hermes.app.ca;
+    let ca = &env.hermaion.app.ca;
     for name in [
         "example.localhost",
         "a_b-c.localhost",
@@ -365,7 +368,7 @@ async fn handshake(
     while !head.ends_with(b"\r\n\r\n") {
         head.push(tcp.read_u8().await?);
     }
-    let config = rustls::ClientConfig::builder_with_provider(hermes::proxy::upstream::crypto())
+    let config = rustls::ClientConfig::builder_with_provider(hermaion::proxy::upstream::crypto())
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_root_certificates(rustls::RootCertStore::empty())
@@ -393,21 +396,21 @@ async fn a_wildcard_connect_gets_an_alert_not_a_certificate() {
 #[test]
 fn many_host_names_cost_little_memory() {
     let dir = tempfile::tempdir().unwrap();
-    let hermes = Proc::start(dir.path(), None);
+    let hermaion = Proc::start(dir.path(), None);
     let runtime = tokio::runtime::Runtime::new().unwrap();
     common::init();
     let visit = |from: usize, to: usize| {
         runtime.block_on(async {
             for i in from..to {
                 // Port 1 refuses at once; the certificate is made all the same.
-                let _ = handshake(hermes.proxy, &format!("h{i}.localhost:1")).await;
+                let _ = handshake(hermaion.proxy, &format!("h{i}.localhost:1")).await;
             }
         })
     };
     visit(0, 100);
-    let start = hermes.rss_mb();
+    let start = hermaion.rss_mb();
     visit(100, 1600);
-    let grown = hermes.rss_mb().saturating_sub(start);
+    let grown = hermaion.rss_mb().saturating_sub(start);
     println!("grew {grown} MiB");
     assert!(grown < 25, "1500 names grew the process by {grown} MiB");
 }
@@ -425,7 +428,7 @@ fn chmod(path: &Path, mode: u32) {
 async fn start_error(dir: &Path) -> String {
     common::init();
     let any: SocketAddr = "127.0.0.1:0".parse().unwrap();
-    let result = hermes::Hermes::start(hermes::Config {
+    let result = hermaion::Hermaion::start(hermaion::Config {
         project: "test".into(),
         data_dir: dir.into(),
         proxy_addr: any,
@@ -530,10 +533,10 @@ async fn broken_ca_files_stop_the_start_and_are_not_replaced() {
 #[test]
 fn terminate_finishes_exchanges_stores_them_and_exits_cleanly() {
     let dir = tempfile::tempdir().unwrap();
-    let mut hermes = Proc::start(dir.path(), None);
+    let mut hermaion = Proc::start(dir.path(), None);
     let slow = web("127.0.0.1:0", Duration::from_millis(600));
     let never = web("127.0.0.1:0", Duration::from_secs(60));
-    let proxy = hermes.proxy;
+    let proxy = hermaion.proxy;
     let answered = std::thread::spawn(move || {
         exchange(
             proxy,
@@ -547,24 +550,24 @@ fn terminate_finishes_exchanges_stores_them_and_exits_cleanly() {
         )
     });
     // A silent connection does not count as in flight.
-    let _idle = silent(hermes.proxy, 3);
+    let _idle = silent(hermaion.proxy, 3);
     std::thread::sleep(Duration::from_millis(200));
 
     let began = Instant::now();
     let ok = Command::new("kill")
-        .args(["-INT", &hermes.pid().to_string()])
+        .args(["-INT", &hermaion.pid().to_string()])
         .status();
     assert!(ok.unwrap().success());
     std::thread::sleep(Duration::from_millis(150));
     assert!(
-        TcpStream::connect(hermes.proxy).is_err(),
+        TcpStream::connect(hermaion.proxy).is_err(),
         "still accepting while shutting down"
     );
-    let status = hermes.child.wait().unwrap();
+    let status = hermaion.child.wait().unwrap();
     assert!(
         status.success(),
         "{status}\n{}",
-        hermes.stderr.lock().unwrap()
+        hermaion.stderr.lock().unwrap()
     );
     assert!(
         began.elapsed() < Duration::from_secs(4),
@@ -579,7 +582,7 @@ fn terminate_finishes_exchanges_stores_them_and_exits_cleanly() {
     let flows = exchange(
         again.app,
         &format!(
-            "GET /api/flows HTTP/1.1\r\nHost: {}\r\nX-Hermes: 1\r\nConnection: close\r\n\r\n",
+            "GET /api/flows HTTP/1.1\r\nHost: {}\r\nX-Hermaion: 1\r\nConnection: close\r\n\r\n",
             again.app
         ),
     );
@@ -668,15 +671,15 @@ fn link_local() -> String {
 }
 
 #[test]
-fn link_local_with_zone_does_not_reach_hermes() {
+fn link_local_with_zone_does_not_reach_hermaion() {
     in_namespace("inner_link_local");
 }
 
 #[test]
-#[ignore = "run by link_local_with_zone_does_not_reach_hermes"]
+#[ignore = "run by link_local_with_zone_does_not_reach_hermaion"]
 fn inner_link_local() {
     let dir = tempfile::tempdir().unwrap();
-    let hermes = Proc::with(
+    let hermaion = Proc::with(
         dir.path(),
         None,
         &[
@@ -687,9 +690,9 @@ fn inner_link_local() {
             "[::1]:0",
         ],
     );
-    let via = SocketAddr::from(([127, 0, 0, 1], hermes.proxy.port()));
+    let via = SocketAddr::from(([127, 0, 0, 1], hermaion.proxy.port()));
     let ll = link_local();
-    for port in [hermes.proxy.port(), hermes.app.port()] {
+    for port in [hermaion.proxy.port(), hermaion.app.port()] {
         let target = format!("[{ll}%d0]:{port}");
         let res = exchange(via, &get(&target));
         assert!(
@@ -739,13 +742,13 @@ fn inner_allow_remote() {
         assert!(!out.status.success() && err.contains("ssh -L"), "{err}");
     }
 
-    let hermes = Proc::with(
+    let hermaion = Proc::with(
         dir.path(),
         None,
         &["--allow-remote", "--proxy-addr", "0.0.0.0:0"],
     );
     std::thread::sleep(Duration::from_millis(200));
-    let warning = hermes.stderr.lock().unwrap().clone();
+    let warning = hermaion.stderr.lock().unwrap().clone();
     println!("{warning}");
     for part in [
         "WARNING: --allow-remote",
@@ -757,7 +760,7 @@ fn inner_allow_remote() {
         assert!(warning.contains(part), "{part:?} missing in {warning}");
     }
 
-    let port = hermes.proxy.port();
+    let port = hermaion.proxy.port();
     let outside: SocketAddr = format!("10.9.9.9:{port}").parse().unwrap();
     let inside: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
     let local = web("0.0.0.0:0", Duration::ZERO).port();
@@ -775,7 +778,7 @@ fn inner_allow_remote() {
         format!("[::ffff:127.0.0.1]:{local}"),
         format!("[{ll}%d0]:{local6}"),
         "169.254.1.1:80".into(),
-        hermes.app.to_string(),
+        hermaion.app.to_string(),
     ] {
         let res = exchange(outside, &get(&target));
         assert!(res.starts_with("HTTP/1.1 403"), "{target}: {res:?}");
@@ -783,10 +786,10 @@ fn inner_allow_remote() {
         assert!(res.starts_with("HTTP/1.1 403"), "CONNECT {target}: {res:?}");
     }
     let flows = format!(
-        "GET /api/flows HTTP/1.1\r\nHost: {}\r\nX-Hermes: 1\r\nConnection: close\r\n\r\n",
-        hermes.app
+        "GET /api/flows HTTP/1.1\r\nHost: {}\r\nX-Hermaion: 1\r\nConnection: close\r\n\r\n",
+        hermaion.app
     );
-    let recorded = exchange(hermes.app, &flows);
+    let recorded = exchange(hermaion.app, &flows);
     assert!(recorded.contains("\"total\":0"), "{recorded}");
 
     // Another host is what a remote client may use the proxy for.
@@ -812,12 +815,12 @@ fn inner_allow_remote() {
 }
 
 #[test]
-fn upstream_proxy_is_never_asked_for_hermes_itself() {
+fn upstream_proxy_is_never_asked_for_hermaion_itself() {
     in_namespace("inner_upstream_guard");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "run by upstream_proxy_is_never_asked_for_hermes_itself"]
+#[ignore = "run by upstream_proxy_is_never_asked_for_hermaion_itself"]
 async fn inner_upstream_guard() {
     // An upstream proxy that records every request line it gets and answers 200.
     let seen = Arc::new(Mutex::new(Vec::<String>::new()));

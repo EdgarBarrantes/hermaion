@@ -11,7 +11,7 @@
 //    components/wire.ts holds every change to this, and keeps read-only views as they are.
 // 3. New line endings are chosen when they are typed (components/wire.ts), never on the way out.
 //    Text pasted or dropped from another program is taken as it is when it has any CR. With LF
-//    only, it gets the ending Enter would type at that place. A copy made in Hermes carries the
+//    only, it gets the ending Enter would type at that place. A copy made in Hermaion carries the
 //    exact text along and goes in unchanged (from the Pretty view, which lays the message out
 //    again, by the rule for other programs).
 // 4. Header-only actions patch the bytes in place with the functions below, and the body
@@ -202,7 +202,7 @@ function isChunkFramed(body: Uint8Array): boolean {
 }
 
 /**
- * True when the head says chunked and the body is not chunk-encoded. Hermes stores and shows
+ * True when the head says chunked and the body is not chunk-encoded. Hermaion stores and shows
  * bodies without their chunks and sends an edited message as it is given, so such a message
  * would not be understood at the other end.
  */
@@ -231,7 +231,7 @@ export function reframe(raw: Uint8Array): Uint8Array<ArrayBuffer> {
   return splice(raw, h.from, h.valueTo, latin1ToBytes(`Content-Length: ${body.length}`));
 }
 
-/** A captured request to edit and send again. What Hermes sent itself is copied as it was sent. */
+/** A captured request to edit and send again. What Hermaion sent itself is copied as it was sent. */
 export const copyToSend = (source: Source, raw: Uint8Array): Uint8Array => (source === 'proxy' ? reframe(raw) : raw);
 
 export const CHUNKS_MISSING = 'The headers say chunked, but the body is not chunk-encoded. It is sent as shown, so the other end may wait or answer with an error.';

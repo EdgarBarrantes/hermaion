@@ -1,4 +1,4 @@
-//! `hermes mcp`: stdio on one side, a running Hermes' `/mcp` on the other. One JSON-RPC
+//! `hermaion mcp`: stdio on one side, a running Hermaion's `/mcp` on the other. One JSON-RPC
 //! message per line; nothing else is ever written to stdout.
 
 use std::net::SocketAddr;
@@ -36,7 +36,7 @@ async fn http(addr: SocketAddr, request: Request<Full<Bytes>>) -> Result<(Status
 async fn check_running(addr: SocketAddr) -> Result<()> {
     let request = Request::get("/api/status")
         .header(header::HOST, addr.to_string())
-        .header("x-hermes", "1")
+        .header("x-hermaion", "1")
         .body(Full::default())?;
     let (status, body) = http(addr, request).await?;
     let status_json: Value = serde_json::from_slice(&body).unwrap_or_default();
@@ -82,13 +82,13 @@ async fn forward(addr: SocketAddr, line: String) -> Option<String> {
             .map(|id| rpc_error(id, -32603, &why).to_string())
     };
     match sent {
-        Err(e) => error(format!("Hermes is not reachable at {addr}: {e}")),
+        Err(e) => error(format!("Hermaion is not reachable at {addr}: {e}")),
         Ok((_, body)) if body.is_empty() => None,
         Ok((status, body)) => match serde_json::from_slice::<Value>(&body) {
             Ok(v) if v.get("jsonrpc").is_some() || v.is_array() => Some(v.to_string()),
             other => {
                 let detail = other.unwrap_or(Value::Null);
-                error(format!("Hermes answered {status}: {}", detail["error"]))
+                error(format!("Hermaion answered {status}: {}", detail["error"]))
             }
         },
     }
@@ -100,7 +100,7 @@ pub async fn run(mut addr: SocketAddr) -> Result<()> {
         addr.set_ip([127, 0, 0, 1].into());
     }
     check_running(addr).await.with_context(|| {
-        format!("no Hermes is running at {addr}; start `hermes` first, or pass --app-addr")
+        format!("no Hermaion is running at {addr}; start `hermaion` first, or pass --app-addr")
     })?;
     let (tx, mut rx) = mpsc::channel::<String>(64);
     let writer = tokio::spawn(async move {

@@ -31,7 +31,7 @@ export const app = $state({
   ask: null as { title: string; value: string; yes?: string; done: (v: string | null) => void } | null,
   palette: false,
   help: false,
-  light: localStorage.getItem('hermes.theme') === 'light',
+  light: localStorage.getItem('hermaion.theme') === 'light',
   /** Status classes of the latest flows, drawn in the status bar. */
   wire: [] as { id: number; cls: string }[],
   flowCount: 0,
@@ -97,7 +97,7 @@ export async function copy(text: string, what: string) {
 
 export function toggleTheme() {
   app.light = !app.light;
-  localStorage.setItem('hermes.theme', app.light ? 'light' : 'dark');
+  localStorage.setItem('hermaion.theme', app.light ? 'light' : 'dark');
 }
 
 type Listener = { events?: (batch: ServerEvent[]) => void; resync?: () => void; opened?: () => void };
@@ -113,7 +113,7 @@ const queue = new QueueSync(
   (e) => toast(e instanceof Error ? e.message : String(e), true),
 );
 export const loadIntercept = () => queue.load();
-/** Takes a message off the list once Hermes said it is no longer held. */
+/** Takes a message off the list once Hermaion said it is no longer held. */
 export const dequeue = (id: number) => queue.remove(id);
 
 export async function setIntercept(patch: { enabled?: boolean; responses?: boolean; scope_only?: boolean }) {
@@ -123,7 +123,7 @@ export async function setIntercept(patch: { enabled?: boolean; responses?: boole
 export const toggleIntercept = () => setIntercept({ enabled: !held.state.enabled });
 
 let projectKnown: (name: string) => void;
-/** The open project, once Hermes has said. What this browser keeps is kept per project. */
+/** The open project, once Hermaion has said. What this browser keeps is kept per project. */
 export const project = new Promise<string>((resolve) => (projectKnown = resolve));
 
 export async function loadStatus() {

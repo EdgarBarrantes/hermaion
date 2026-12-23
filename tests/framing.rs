@@ -280,7 +280,7 @@ async fn response_that_two_readers_would_end_differently_is_refused() {
         send(&mut c, get(a, path)).await;
         let got = text(&read_closed(&mut c, Duration::from_secs(5)).await);
         assert!(got.starts_with("HTTP/1.1 502"), "{path}: {got}");
-        assert!(got.contains("X-Hermes-Error"), "{path}: {got}");
+        assert!(got.contains("X-Hermaion-Error"), "{path}: {got}");
         let f = env.flow(path).await;
         assert!(f["error"].as_str().is_some(), "{path}: {f}");
     }
@@ -613,7 +613,7 @@ async fn odd_request_framing_is_forwarded_unchanged_and_not_reused() {
         assert!(closed, "{path}: the server connection was kept");
     }
 
-    // Lengths Hermes cannot read at all are refused, with a flow that says so.
+    // Lengths Hermaion cannot read at all are refused, with a flow that says so.
     let (up, seen, _) = recorder().await;
     for (i, extra) in [
         "Content-Length: +5",
@@ -1213,15 +1213,16 @@ async fn h2_server() -> SocketAddr {
         .unwrap()
         .self_signed(&key)
         .unwrap();
-    let mut config = rustls::ServerConfig::builder_with_provider(hermes::proxy::upstream::crypto())
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![CertificateDer::from(cert.der().to_vec())],
-            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
-        )
-        .unwrap();
+    let mut config =
+        rustls::ServerConfig::builder_with_provider(hermaion::proxy::upstream::crypto())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from(cert.der().to_vec())],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
+            )
+            .unwrap();
     config.alpn_protocols = vec![b"h2".to_vec()];
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1264,7 +1265,7 @@ async fn h2_stream_that_is_never_answered_ends_with_a_504() {
         .unwrap();
     assert_eq!(res.version(), reqwest::Version::HTTP_2);
     assert_eq!(res.status(), 504);
-    assert!(res.headers().contains_key("x-hermes-error"));
+    assert!(res.headers().contains_key("x-hermaion-error"));
     assert!(res.text().await.unwrap().contains("timed out"));
     assert!(
         t.elapsed() >= Duration::from_millis(900),
@@ -1326,12 +1327,13 @@ async fn idle_h2_connection_is_closed() {
     let up = h2_server().await;
     let tcp = env.tunnel(up).await;
     let mut roots = rustls::RootCertStore::empty();
-    roots.add(env.hermes.app.ca.cert_der.clone()).unwrap();
-    let mut config = rustls::ClientConfig::builder_with_provider(hermes::proxy::upstream::crypto())
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    roots.add(env.hermaion.app.ca.cert_der.clone()).unwrap();
+    let mut config =
+        rustls::ClientConfig::builder_with_provider(hermaion::proxy::upstream::crypto())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
     config.alpn_protocols = vec![b"h2".to_vec()];
     let name = rustls::pki_types::ServerName::try_from("127.0.0.1").unwrap();
     let mut tls = tokio_rustls::TlsConnector::from(Arc::new(config))
@@ -1362,7 +1364,7 @@ async fn app_listener_drops_silent_connections_and_keeps_busy_ones() {
     )
     .await;
     let status = format!(
-        "GET /api/status HTTP/1.1\r\nHost: {}\r\nX-Hermes: 1\r\n\r\n",
+        "GET /api/status HTTP/1.1\r\nHost: {}\r\nX-Hermaion: 1\r\n\r\n",
         env.app
     );
 

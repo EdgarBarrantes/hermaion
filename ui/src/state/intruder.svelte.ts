@@ -117,11 +117,11 @@ export async function renameAttack(a: Attack) {
     if (held) held.name = renamed.name;
   } catch (e) {
     if (!(e instanceof ApiError && (e.status === 404 || e.status === 405))) return toast(e instanceof Error ? e.message : String(e), true);
-    // This Hermes cannot store it, so this browser does.
+    // This Hermaion cannot store it, so this browser does.
     intr.names[nameKey(a)] = name;
   }
   try {
-    localStorage.setItem(`hermes.attacknames.${await project}`, JSON.stringify(intr.names));
+    localStorage.setItem(`hermaion.attacknames.${await project}`, JSON.stringify(intr.names));
   } catch {
     // No room: the name lasts as long as the page.
   }
@@ -343,8 +343,8 @@ function read<T>(key: string): T | null {
 
 /** Done once the kept draft is in the form. */
 export const restored: Promise<void> = project.then((name) => {
-  draftKey = `hermes.intruder.${name}`;
-  intr.names = read<Record<string, string>>(`hermes.attacknames.${name}`) ?? {};
+  draftKey = `hermaion.intruder.${name}`;
+  intr.names = read<Record<string, string>>(`hermaion.attacknames.${name}`) ?? {};
   const kept = read<ReturnType<typeof draft>>(draftKey);
   if (kept && typeof kept.template?.text === 'string' && Array.isArray(kept.positions) && Array.isArray(kept.sets)) {
     Object.assign(intr, Object.fromEntries(DRAFT.filter((k) => kept[k] !== undefined).map((k) => [k, kept[k]])));

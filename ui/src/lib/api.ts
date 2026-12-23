@@ -9,7 +9,7 @@ export class ApiError extends Error {
 
 async function call<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, keepalive = false): Promise<T> {
   // The backend answers nothing under /api without it, so no other page can ask.
-  const headers: Record<string, string> = { 'X-Hermes': '1' };
+  const headers: Record<string, string> = { 'X-Hermaion': '1' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   let res: Response;
   try {
@@ -18,14 +18,14 @@ async function call<T>(method: string, path: string, body?: unknown, signal?: Ab
     res = await fetch('/api' + path, { method, headers, body: json, signal, keepalive: keepalive && new Blob([json ?? '']).size <= 60_000 });
   } catch (e) {
     if (signal?.aborted) throw e;
-    throw new ApiError('Cannot reach Hermes. Check that it is still running.', 0);
+    throw new ApiError('Cannot reach Hermaion. Check that it is still running.', 0);
   }
   const text = await res.text();
   let data: unknown = null;
   try {
     data = text ? JSON.parse(text) : null;
   } catch {
-    if (res.ok) throw new ApiError('Hermes sent a reply that is not JSON.', res.status);
+    if (res.ok) throw new ApiError('Hermaion sent a reply that is not JSON.', res.status);
   }
   if (!res.ok) throw new ApiError((data as { error?: string } | null)?.error ?? `Request failed (${res.status}).`, res.status);
   return data as T;
@@ -77,7 +77,7 @@ export const api = {
   results: (id: number, after_n = 0, limit = 1000) =>
     call<{ attack: Attack; results: AttackResult[] }>('GET', `/intruder/attacks/${id}/results` + query({ after_n, limit })),
   attackAction: (id: number, action: 'pause' | 'resume' | 'stop') => call<Attack>('POST', `/intruder/attacks/${id}/${action}`, {}),
-  /** Not in the contract yet: a Hermes without it answers 404 or 405. */
+  /** Not in the contract yet: a Hermaion without it answers 404 or 405. */
   renameAttack: (id: number, name: string) => call<Attack>('PATCH', `/intruder/attacks/${id}`, { name }),
   deleteAttack: (id: number) => call<{ ok: boolean }>('DELETE', `/intruder/attacks/${id}`),
   launchBrowser: (url?: string) => call<{ ok: boolean; pid: number }>('POST', '/browser/launch', url ? { url } : {}),
