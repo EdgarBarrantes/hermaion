@@ -15,6 +15,8 @@
 
 <p align="center"><img src="docs/img/intruder.png" alt="The Intruder screen with marked payload positions" width="860"></p>
 
+**[Try the first exercise in your browser](https://edgarbarrantes.github.io/hermaion/)**, without installing anything.
+
 ## Why Hermaion
 
 - **Easy to begin with.** The app shows you what to do first, and each screen explains itself.
@@ -262,6 +264,7 @@ tests may fail there until you allow them.
   rules that do not change.
 - [docs/MCP.md](docs/MCP.md): the MCP tools.
 - [extensions/GUIDE.md](extensions/GUIDE.md): how to write an extension.
+- `docs/index.html` and `docs/site/` are the [project page](https://edgarbarrantes.github.io/hermaion/).
 - `src/` is the Rust backend, `crates/hermaion-sender/` the library that sends raw requests,
   `ui/` the Svelte interface, `lab/` the practice target.
 

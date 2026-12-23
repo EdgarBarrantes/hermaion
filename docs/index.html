@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hermaion: learn web security by doing it</title>
+<meta name="description" content="A free web security toolkit for Linux that runs on your own computer: intercept, replay and attack web traffic, with a practice lab and a course on the OWASP Top 10 built in.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="dark light">
+<link rel="canonical" href="https://edgarbarrantes.github.io/hermaion/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Hermaion: learn web security by doing it">
+<meta property="og:description" content="Catch a request. Change it. See what comes back. A free toolkit for Linux, with a practice lab and a course built in.">
+<meta property="og:url" content="https://edgarbarrantes.github.io/hermaion/">
+<meta property="og:image" content="https://edgarbarrantes.github.io/hermaion/img/share.png">
+<meta property="og:image:alt" content="Catch a request. Change it. See what comes back.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 5h9l-3-3M14 11H5l3 3' stroke='%23f0a95a' stroke-width='2' fill='none'/%3E%3C/svg%3E">
+<link rel="preload" href="site/next.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site/style.css">
+<script src="site/page.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="top wrap">
+  <a class="brand" href="#main"><svg viewBox="0 0 16 16" width="26" height="26" aria-hidden="true"><path class="s-out" d="M2 5h10L9 2"/><path class="s-in" d="M14 11H4l3 3"/></svg>Hermaion</a>
+  <nav aria-label="Main">
+    <a href="#course">Course</a>
+    <a href="#extensions">Extensions</a>
+    <a href="https://github.com/EdgarBarrantes/hermaion">GitHub</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="hero wrap">
+  <h1><span class="out">Catch a request.</span> <span class="held">Change it.</span> <span class="in">See what comes back.</span></h1>
+  <div class="pitch">
+    <p>Hermaion shows you what your browser really sends, and lets you change it. It comes with a practice shop full of holes and a course on finding them. Free, for Linux, all on your own computer.</p>
+    <a class="btn primary" href="#install">Install Hermaion</a>
+  </div>
+</section>
+
+<section class="wrap" aria-labelledby="try">
+  <div class="try">
+    <h2 id="try">Try it here: get in as admin, without the password</h2>
+    <p>Someone just tried to log in to the practice shop, and Hermaion is holding their request. In its last line, change <code>alice</code> to <code>admin'--</code> and forward it.</p>
+  </div>
+  <div class="wire" id="demo">
+    <div class="pane browser">
+      <h3>The shop</h3>
+      <div class="shop">
+        <label>Username <input id="user" value="alice" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="40"></label>
+        <label>Password <input id="pass" value="guess" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="40"></label>
+        <button class="btn" id="login" type="button">Log in again</button>
+      </div>
+    </div>
+    <div class="pane hold" id="hold">
+      <h3><span id="holdTitle">Held by Hermaion</span></h3>
+      <label class="sr" for="request">The held request. You can edit it.</label>
+      <textarea id="request" rows="7" spellcheck="false" autocapitalize="none" autocomplete="off">POST /login HTTP/1.1
+Host: shop.lab
+Content-Type: application/x-www-form-urlencoded
+
+username=alice&amp;password=guess</textarea>
+      <div class="acts">
+        <button class="btn heldb" id="forward" type="button">Forward</button>
+        <button class="btn plain" id="help" type="button">Change it for me</button>
+      </div>
+    </div>
+    <div class="pane back" id="back">
+      <h3>What came back</h3>
+      <div id="answer" role="status"><p class="dim">Nothing yet. The shop is still waiting for the request.</p></div>
+    </div>
+  </div>
+  <p class="note">This is an imitation that runs inside the page: nothing is sent anywhere. The real one works on real traffic.</p>
+</section>
+
+<section class="wrap split" id="install" aria-labelledby="install-h">
+  <div>
+    <h2 id="install-h">Then do it for real</h2>
+    <p>Two lines in a terminal. The first installs Hermaion for you alone, without root. The second opens everything: the app, the practice shop, and a browser that is already set up.</p>
+  </div>
+  <div class="steps">
+    <div class="cmd"><code id="c1">curl -fsSL https://github.com/EdgarBarrantes/hermaion/releases/latest/download/install.sh | sh</code><button class="btn" type="button" data-copy="c1">Copy</button></div>
+    <div class="cmd"><code id="c2">hermaion learn</code><button class="btn" type="button" data-copy="c2">Copy</button></div>
+    <p class="note">For Linux on x86-64: Ubuntu 22.04, Debian 12, Fedora 36 or newer. You also want Chrome or Chromium, and Node.js 24 for the lab. <a href="https://github.com/EdgarBarrantes/hermaion/blob/main/install.sh">Read the installer first</a>, or <a href="https://github.com/EdgarBarrantes/hermaion#build-it-yourself">build it yourself</a>.</p>
+  </div>
+</section>
+
+<section class="wrap" aria-labelledby="tools">
+  <h2 id="tools">The app tells you what to do next</h2>
+  <p class="lead">Tools like this usually open on an empty table. Hermaion opens on five first steps, and every screen says what it is for.</p>
+  <div class="shots">
+    <figure class="wide"><a href="img/start.png"><img src="img/start.png" width="1280" height="800" alt="The Start screen, with five first steps to tick off" loading="lazy"></a><figcaption><b>Start.</b> By the third step you have found your first security hole.</figcaption></figure>
+    <figure><a href="img/history.png"><img src="img/history.png" width="1280" height="800" alt="The History screen: a list of requests, with one request and its response below" loading="lazy"></a><figcaption><b>History.</b> Every request your browser made, and the answer it got.</figcaption></figure>
+    <figure><a href="img/intruder.png"><img src="img/intruder.png" width="1280" height="800" alt="The Intruder screen with a marked position in a request" loading="lazy"></a><figcaption><b>Intruder.</b> Mark a value, and try thousands in its place.</figcaption></figure>
+  </div>
+</section>
+
+<section class="wrap" id="course" aria-labelledby="course-h">
+  <h2 id="course-h">Ten lessons, one for each of the OWASP Top 10</h2>
+  <p class="lead">The ten most serious kinds of security problems in web applications, in the 2025 edition. Each lesson explains one, has you exploit it, and shows how to repair it. The shop has 28 exercises, and every one hides a flag.</p>
+  <ol class="lessons">
+    <li><span>A01</span>Broken Access Control</li>
+    <li><span>A02</span>Security Misconfiguration</li>
+    <li><span>A03</span>Software Supply Chain Failures</li>
+    <li><span>A04</span>Cryptographic Failures</li>
+    <li><span>A05</span>Injection</li>
+    <li><span>A06</span>Insecure Design</li>
+    <li><span>A07</span>Authentication Failures</li>
+    <li><span>A08</span>Software or Data Integrity Failures</li>
+    <li><span>A09</span>Security Logging and Alerting Failures</li>
+    <li><span>A10</span>Mishandling of Exceptional Conditions</li>
+  </ol>
+</section>
+
+<section class="wrap split" id="extensions" aria-labelledby="ext-h">
+  <div>
+    <h2 id="ext-h">Missing something? Have your AI assistant write it</h2>
+    <p>An extension is one file with one function in it, in JavaScript or Python. Say what you want on the Extensions screen, paste the request into Claude Code, Codex or Pi, and turn on what it wrote.</p>
+    <p>Assistants can also use Hermaion itself: read your history, send requests, run attacks. They only reach sites you have put in scope.</p>
+    <p><a href="https://github.com/EdgarBarrantes/hermaion/blob/main/extensions/GUIDE.md">How to write an extension</a></p>
+  </div>
+  <div>
+<pre tabindex="0" aria-label="A complete extension"><code><i>// Marks pages that mention a password.</i>
+export function flow(flow) {
+  if (flow.response?.body.includes('password')) {
+    flow.flag('mentions a password', 'red');
+  }
+}</code></pre>
+    <aside>
+      <svg viewBox="0 0 48 24" width="64" height="32" aria-hidden="true"><path d="M2 12C10 2 38 2 46 12 38 22 10 22 2 12Z"/><g id="eye"><circle cx="24" cy="12" r="6.5"/><circle class="pupil" cx="24" cy="12" r="2.5"/></g></svg>
+      <p><b>When you send an agent to stare into the wrong site, the site stares back.</b> Extensions run without a sandbox. Stay in the lab, or on sites you are allowed to test.</p>
+    </aside>
+  </div>
+</section>
+
+<section class="wrap last" aria-labelledby="fit">
+  <h2 id="fit">Good for learning. Not a scanner.</h2>
+  <p>Hermaion is for understanding attacks with your own hands. If you need automatic scans or a professional's toolbox, look at ZAP or Burp Suite: the <a href="https://github.com/EdgarBarrantes/hermaion#how-it-compares">comparison</a> says which tool is good at what.</p>
+  <a class="btn primary" href="#install">Install Hermaion</a>
+</section>
+</main>
+
+<footer class="wrap">
+  <p><i lang="grc-Latn">Hermaion</i>: in ancient Greek, a lucky find. A gift from Hermes, who carried the messages.</p>
+  <p><a href="https://github.com/EdgarBarrantes/hermaion">Source, MIT licensed</a> <a href="https://github.com/EdgarBarrantes/hermaion/issues">Issues</a> <a href="https://github.com/EdgarBarrantes/hermaion/security/advisories/new">Report a vulnerability</a> <a href="https://edgar.barrantes.dev">By Edgar Barrantes</a></p>
+</footer>
+</body>
+</html>
