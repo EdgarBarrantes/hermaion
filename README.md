@@ -1,58 +1,172 @@
-# Hermes
+<h1 align="center">Hermes</h1>
 
-A local intercepting proxy and web security testing toolkit for Linux, built for learning: one
-fast binary with a browser UI and an MCP server, plus a practice lab to work on.
+<p align="center">
+  <b>A web security testing toolkit that runs entirely on your own machine.</b><br>
+  Intercept, replay and attack HTTP traffic from a fast, keyboard-friendly UI,<br>
+  or hand the controls to an AI assistant over MCP.
+</p>
 
-Use it only on the lab and on systems you are allowed to test.
+<p align="center">
+  <img alt="Linux" src="https://img.shields.io/badge/platform-Linux-informational">
+  <img alt="Rust" src="https://img.shields.io/badge/backend-Rust-orange">
+  <img alt="Svelte" src="https://img.shields.io/badge/UI-Svelte%205-ff3e00">
+  <img alt="MCP" src="https://img.shields.io/badge/MCP-18%20tools-8a2be2">
+</p>
 
-## What it does
+<p align="center"><img src="docs/img/intruder.png" alt="The Intruder screen with marked payload positions" width="860"></p>
 
-- **Proxy and history**: records HTTP/1.1, HTTP/2 and WebSocket traffic, with search and filters.
-- **Intercept**: hold, edit and forward requests and responses.
-- **Repeater**: resend a request with changes; bytes are sent exactly as written.
-- **Intruder**: payload attacks in four modes, several thousand requests per second.
-- **Decoder, scope, site map, match and replace rules**.
-- **MCP server**: Claude Code or any MCP client can read the history and, inside the scope you
-  set, send requests.
-- **Practice lab**: 24 deliberately vulnerable exercises on localhost.
+## Why Hermes
 
-## Build and run
+- **One binary, nothing to configure.** The proxy, the UI and the MCP server start together.
+- **Fast.** 50,000 recorded requests in about 14 seconds, using 32 MB of memory. Attacks run at
+  several thousand requests per second. It restarts in well under a second.
+- **Your bytes, exactly.** What you type is what goes on the wire: bare line feeds, duplicate
+  headers, conflicting lengths. That is what request smuggling practice needs.
+- **Built to learn on.** It ships with a practice lab of 24 vulnerable exercises, each with a
+  flag to capture.
+- **Works with AI assistants.** Claude Code, or any MCP client, can read your history and send
+  requests, but only inside the scope you set.
+- **Private.** Everything listens on localhost. No account, no telemetry, no cloud.
 
-Needs Rust (stable), Node 24 and pnpm; Chrome or Chromium for the browser launcher.
+> Use Hermes only on the practice lab and on systems you are allowed to test.
+
+## What is inside
+
+| Tool | What you do with it |
+|---|---|
+| **Proxy and History** | Record HTTP/1.1, HTTP/2 and WebSocket traffic; search it, bodies included |
+| **Intercept** | Hold a request or response, edit it, forward or drop it |
+| **Repeater** | Resend a request with changes, as often as you like, with a history per tab |
+| **Intruder** | Payload attacks in four modes: sniper, battering ram, pitchfork, cluster bomb |
+| **Decoder** | Chain URL, Base64, hex, HTML and gzip steps; decode JWTs; compute hashes |
+| **Target** | Site map and scope rules that decide what counts as yours to test |
+| **Rules** | Match and replace on requests and responses, with regular expressions |
+| **MCP server** | 18 tools for an AI assistant: read, search, send, attack, intercept |
+
+<p align="center"><img src="docs/img/history.png" alt="The History screen" width="860"></p>
+
+## Quick start
+
+### 1. Install what it needs
+
+| Need | Version | Check with |
+|---|---|---|
+| [Rust](https://rustup.rs) | stable | `cargo --version` |
+| [Node.js](https://nodejs.org) | 24 or newer | `node --version` |
+| [pnpm](https://pnpm.io/installation) | 10 or newer | `pnpm --version` |
+| Chrome or Chromium | any recent | for the built-in browser launcher |
+
+### 2. Build and start
+
+From the project folder, one command:
 
 ```sh
-cd ui && pnpm install && pnpm build && cd ..
-cargo build --release
-./target/release/hermes --open
+(cd ui && pnpm install && pnpm build) && cargo run --release -- --open
 ```
 
-The UI is at `http://127.0.0.1:9081`, the proxy at `127.0.0.1:9080`. Use "Launch browser" in
-Settings for a browser that already trusts the Hermes CA, or point your own at the proxy and
-install the CA from `http://127.0.0.1:9081/api/ca.pem`.
+The first build takes a few minutes. After that the UI opens in your browser:
 
-Start the lab with `node lab/server.mjs` (see [lab/README.md](lab/README.md)).
+| What | Where |
+|---|---|
+| UI | http://127.0.0.1:9081 |
+| Proxy | `127.0.0.1:9080` |
+| MCP | http://127.0.0.1:9081/mcp |
 
-## Connect an MCP client
+Later starts need only `./target/release/hermes --open`.
+
+### 3. Start the practice lab
+
+In a second terminal:
+
+```sh
+node lab/server.mjs
+```
+
+It prints the two ports it listens on, for example `{"http":43685,"https":45669}`. Open
+`http://127.0.0.1:<http port>/` for the list of exercises.
+
+### 4. Send your first traffic through Hermes
+
+1. In Hermes, open **Settings** and press **Launch browser**. This browser already uses the
+   proxy and trusts the Hermes certificate.
+2. In that browser, open the lab address from step 3 and click around the shop.
+3. Back in Hermes, **History** fills with the requests you made.
+
+Prefer your own browser? Set its HTTP and HTTPS proxy to `127.0.0.1:9080` and install the
+certificate from http://127.0.0.1:9081/api/ca.pem.
+
+## Your first exercise, in five minutes
+
+A login that can be bypassed with SQL injection:
+
+1. In Hermes, go to **Intercept** and turn it on.
+2. In the lab, open **Login**, type any username and password, and submit.
+3. The request is now held in Hermes. Change the body to `username=admin'--&password=x`.
+4. Press **Ctrl+Enter** to forward it.
+5. The lab answers with a flag. Turn Intercept off again.
+
+From there: press `r` on any History row to send it to the Repeater, `i` for the Intruder, and
+`?` for every shortcut. The lab's exercises are listed in [lab/README.md](lab/README.md).
+
+## Connect an AI assistant
+
+With Hermes running:
 
 ```sh
 claude mcp add --transport http hermes http://127.0.0.1:9081/mcp
 ```
 
-Tools and safety rules are in [docs/MCP.md](docs/MCP.md).
+Then ask, for example, "look at what I just browsed and tell me what is worth testing". The
+assistant can read everything in your history. It can send requests only to hosts you have put
+in scope, and Hermes refuses the rest. The tools are described in [docs/MCP.md](docs/MCP.md).
 
-## Safety
+Clients that speak MCP over stdio can use `hermes mcp` as the command.
 
-Everything listens on loopback only. The UI and API are never reachable from other machines.
-Requests sent over MCP are refused outside the scope. Data stays in `~/.local/share/hermes`;
-nothing is sent anywhere except the traffic you cause.
-
-## Development
+## Options
 
 ```sh
-cargo test                           # backend
-cd crates/hermes-sender && cargo test --release
-cd ui && pnpm test && pnpm e2e       # UI unit and browser tests
-node --test lab/                     # lab
+hermes --help
 ```
 
-Design and the API contract: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+| Option | Default | Meaning |
+|---|---|---|
+| `--open` | off | Open the UI in a browser window |
+| `--project <name>` | `default` | Keep separate history, scope and rules per project |
+| `--proxy-addr <addr>` | `127.0.0.1:9080` | Where the proxy listens |
+| `--app-addr <addr>` | `127.0.0.1:9081` | Where the UI, API and MCP listen |
+| `--data-dir <dir>` | `~/.local/share/hermes` | Where projects and the certificate are kept |
+
+## Safe by design
+
+- The UI, API and MCP server listen on localhost only, and that cannot be changed.
+- Requests an assistant sends over MCP are refused unless the target is in your scope.
+- Traffic shown to an assistant is marked as untrusted data, so text planted in a web page is
+  not taken for an instruction.
+- Your data stays in `~/.local/share/hermes`. Nothing is sent anywhere except the traffic you
+  cause.
+
+## Run the tests
+
+```sh
+cargo test                                          # backend
+(cd crates/hermes-sender && cargo test --release)   # the sending library
+(cd ui && pnpm test)                                # UI unit tests
+(cd ui && pnpm e2e)                                 # UI in a real browser
+node --test lab/                                    # practice lab
+```
+
+`pnpm e2e` drives Chrome inside a network namespace that has no internet access, so it needs
+unprivileged user namespaces (on by default on most distributions).
+
+## For developers
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the design, the REST API, the events and the
+  rules that do not change.
+- [docs/MCP.md](docs/MCP.md): the MCP tools.
+- `src/` is the Rust backend, `crates/hermes-sender/` the library that sends raw requests,
+  `ui/` the Svelte interface, `lab/` the practice target.
+
+## Status
+
+Version 0.1, Linux only, in active development. Planned next: reading attack results by
+content, a JWT workbench, a larger lab, and an installer.
