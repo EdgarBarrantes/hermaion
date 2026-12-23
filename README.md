@@ -45,7 +45,7 @@ out-of-band testing, and runs on Linux only. If you need a full-featured tool, u
 | [ZAP](https://www.zaproxy.org) | Free, Apache-2.0 | Yes | Yes | Official add-on (alpha) | Automated scans and CI |
 | [Open Suite](https://github.com/open-web-security/open-suite) | Free, AGPL-3.0 | Yes, the ZAP engine | Yes | Built in | A complete open source toolkit in one app |
 | [Caido](https://caido.io) | Free tier with limits, paid plans, proprietary | Not built in | Yes | Official skill, community server | A light, modern interface for manual testing |
-| **Hermes** | Free, AGPL-3.0 | No | No | Built in | Tinkering, and the practice lab that comes with it |
+| **Hermes** | Free, MIT | No | No | Built in | Tinkering, and the practice lab that comes with it |
 
 Compared in December 2026 from each project's own pages and general knowledge, not from
 side-by-side tests. These tools change quickly, so check their sites.
@@ -205,8 +205,3 @@ git config core.hooksPath .githooks
 ## Status
 
 Version 0.1, Linux only.
-
-## License
-
-Copyright (C) 2026 Edgar Barrantes. Free software under the GNU Affero General Public License,
-version 3 or later: see [LICENSE](LICENSE).

@@ -1,6 +1,6 @@
 {
   "name": "hermes-lab",
   "private": true,
-  "license": "AGPL-3.0-or-later",
+  "license": "MIT",
   "main": "test.mjs"
 }
