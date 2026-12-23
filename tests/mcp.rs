@@ -1152,3 +1152,65 @@ async fn web_socket_messages_say_what_is_missing() {
     assert!(text.contains("for more pass after_id="), "{text}");
     assert!(!inside(&text).contains("\n8 in"), "{text}");
 }
+
+/// What went wrong inside is for the log: a model gets something it can act on.
+#[tokio::test]
+async fn internal_errors_are_not_spelled_out() {
+    let env = start().await;
+    ok(&env, "status", json!({})).await;
+    env.hermes.app.store.close();
+    let rule = json!({"include": [{"host": "lab.test"}]});
+    for (tool, arguments) in [
+        ("status", json!({})),
+        ("list_flows", json!({})),
+        ("search_flows", json!({"query": "x"})),
+        ("get_flow", json!({"id": 1})),
+        ("annotate_flow", json!({"id": 1, "comment": "x"})),
+        ("get_sitemap", json!({})),
+        ("list_ws_messages", json!({"flow_id": 1})),
+        ("set_scope", rule),
+        ("intruder_results", json!({})),
+        ("intruder_results", json!({"attack_id": 1})),
+        ("intruder_stop", json!({"attack_id": 1})),
+    ] {
+        let text = err(&env, tool, arguments).await;
+        assert!(!text.contains("store"), "{tool}: {text}");
+        assert!(
+            text.contains("internal error") && text.contains("tell the user"),
+            "{tool}: {text}"
+        );
+    }
+    // What the caller can correct is still said.
+    let text = err(&env, "set_scope", json!({"include": [{"host": "/(/"}]})).await;
+    assert!(
+        text.contains("scope not changed") && !text.contains("internal"),
+        "{text}"
+    );
+}
+
+/// A model is told which requests shared a connection and which the server may have seen twice.
+#[tokio::test]
+async fn attack_results_name_reused_and_retried_requests() {
+    let env = start().await;
+    let up = dies_once_upstream().await;
+    let scope = json!({"include": [{"host": "127.0.0.1"}]});
+    ok(&env, "set_scope", scope).await;
+    let spec = json!({"target": format!("http://{up}"), "payload_sets": [["1", "2", "3"]],
+        "template": format!("GET /§x§ HTTP/1.1\r\nHost: {up}\r\n\r\n"), "concurrency": 1});
+    ok(&env, "intruder_start", spec).await;
+    let mut results = String::new();
+    for _ in 0..200 {
+        results = ok(&env, "intruder_results", json!({"attack_id": 1})).await;
+        if results.contains(" done 3/3") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let count = |what: &str| results.matches(what).count();
+    assert_eq!((count("[reused]"), count("[retried]")), (1, 1), "{results}");
+    let flows = ok(&env, "list_flows", json!({})).await;
+    assert!(
+        flows.contains("sent twice") && flows.contains("reused connection"),
+        "{flows}"
+    );
+}

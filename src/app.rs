@@ -7,6 +7,7 @@ use std::sync::{Arc, RwLock};
 
 use anyhow::{Result, anyhow};
 
+use crate::budget::Budget;
 use crate::ca::Ca;
 use crate::events::{Event, Events};
 use crate::intercept::Intercept;
@@ -24,6 +25,8 @@ pub struct App {
     pub app_addr: SocketAddr,
     pub ca: Ca,
     pub store: Arc<Store>,
+    /// Memory for bodies being recorded, all exchanges together.
+    pub budget: Arc<Budget>,
     pub events: Events,
     pub intercept: Intercept,
     pub intruder: Intruder,
@@ -31,6 +34,8 @@ pub struct App {
     pub tls: UpstreamTls,
     /// Exchanges not finished yet: shutdown waits a moment for them.
     pub in_flight: AtomicUsize,
+    /// Held while the scope changes, so that two changes cannot mix.
+    scope_change: tokio::sync::Mutex<()>,
     scope: RwLock<Arc<CompiledScope>>,
     rules: RwLock<Arc<CompiledRules>>,
     settings: RwLock<Arc<Settings>>,
@@ -57,6 +62,7 @@ impl App {
         let settings: Settings = load(store.kv_get("settings").await?)
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default();
+        store.set_max_size(settings.max_project());
         Ok(Arc::new(App {
             project,
             data_dir,
@@ -67,7 +73,9 @@ impl App {
             intruder: Intruder::new(store.next_attack),
             body_search: Default::default(),
             tls: UpstreamTls::new()?,
+            budget: Budget::new(settings.record_memory()),
             in_flight: AtomicUsize::new(0),
+            scope_change: Default::default(),
             scope: RwLock::new(Arc::new(CompiledScope::new(scope).map_err(|e| anyhow!(e))?)),
             rules: RwLock::new(Arc::new(CompiledRules::new(rules).map_err(|e| anyhow!(e))?)),
             settings: RwLock::new(Arc::new(settings)),
@@ -92,6 +100,7 @@ impl App {
 
     pub async fn set_scope(&self, scope: Scope) -> Result<()> {
         let compiled = Arc::new(CompiledScope::new(scope).map_err(|e| anyhow!(e))?);
+        let _one = self.scope_change.lock().await;
         self.store
             .kv_set("scope", serde_json::to_string(&compiled.source)?)
             .await?;
@@ -121,9 +130,19 @@ impl App {
         if settings.max_body_mb > 512 {
             return Err(anyhow!("max_body_mb can be 512 at most"));
         }
+        if !(1..=65536).contains(&settings.record_memory_mb) {
+            return Err(anyhow!("record_memory_mb must be 1 to 65536"));
+        }
+        if settings.max_project_mb > 16 << 20 {
+            return Err(anyhow!(
+                "max_project_mb can be 16777216 at most (0 = no limit)"
+            ));
+        }
         self.store
             .kv_set("settings", serde_json::to_string(&settings)?)
             .await?;
+        self.budget.set_limit(settings.record_memory());
+        self.store.set_max_size(settings.max_project());
         *self.settings.write().unwrap() = Arc::new(settings);
         self.events.send(Event::SettingsChanged);
         Ok(())

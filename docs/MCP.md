@@ -23,7 +23,7 @@ Use your `--app-addr` port if you changed it. `claude mcp list` shows whether it
 
 | Tool | What it does |
 |---|---|
-| `status` | Addresses, project, flow count, scope and intercept state. |
+| `status` | Addresses, project, flow count, scope and intercept state; says so when the project is full. |
 | `list_flows` | History, newest first, one line per flow, with the REST filters. |
 | `get_flow` | One flow as text, bodies decompressed, cut and pageable; binary summarised. |
 | `search_flows` | Find a string anywhere in the traffic, with snippets. |
@@ -37,7 +37,7 @@ Use your `--app-addr` port if you changed it. `claude mcp list` shows whether it
 | `intercept_forward` | Release a held message, as is or edited. |
 | `intercept_drop` | Discard a held message. |
 | `intruder_start` | Start an attack from a `§` template, or by byte `positions` (scope enforced). |
-| `intruder_results` | Progress and results, or the list of attacks. |
+| `intruder_results` | Progress and results, or the list of attacks. `[reused]` and `[retried]` mark requests that shared a connection or were sent twice. |
 | `intruder_stop` | Stop an attack. |
 | `encode_decode` | URL, base64, hex, HTML, JWT decode, md5 and SHA hashes. |
 | `list_ws_messages` | Messages of a WebSocket flow. |
@@ -82,3 +82,6 @@ Streamable HTTP with JSON responses (no SSE, no sessions; GET and DELETE answer 
 stateless 2026-07-28 revision and the `initialize` revisions back to 2024-11-05 are served.
 Requests need `Content-Type: application/json`, the app's own `Host`, and no foreign `Origin`.
 There is no password: like the UI, `/mcp` trusts whoever can reach the loopback port.
+
+When something fails inside Hermes, the answer says only that, and what to do. The reason is in the
+log of the Hermes process.

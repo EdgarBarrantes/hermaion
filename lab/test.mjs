@@ -112,8 +112,10 @@ test('idor, bfla, method tampering', async () => {
 test('user enumeration, brute force, OTP', async () => {
   const words = async (name) => (await request(`/static/wordlists/${name}.txt`)).text.trim().split('\n');
   let username;
+  const lengths = new Set();
   for (const candidate of await words('usernames')) {
     const res = await post('/staff/login', { username: candidate, password: 'nope' });
+    lengths.add(res.text.length);
     if (!res.text.includes('No staff account')) {
       solves('user-enum', res);
       username = candidate;
@@ -122,6 +124,8 @@ test('user enumeration, brute force, OTP', async () => {
     unsolved(res);
   }
   assert.equal(username, 'morgan');
+  // Every made-up name gives one length and the real one another: sorting by it is enough.
+  assert.equal(lengths.size, 2, `lengths ${[...lengths]}`);
   let pending;
   for (const password of await words('passwords')) {
     const res = await post('/staff/login', { username, password });

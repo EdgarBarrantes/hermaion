@@ -261,6 +261,39 @@ async fn connect(
     }
 }
 
+/// How a client ended a TLS handshake that did not complete.
+#[derive(PartialEq)]
+enum ClientEnd {
+    /// It said that it does not accept the certificate.
+    Distrusts,
+    /// It went away without a complaint.
+    Left,
+    Other,
+}
+
+fn client_end(e: &io::Error) -> ClientEnd {
+    use rustls::AlertDescription as Alert;
+    let tls = e.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>());
+    match (tls, e.kind()) {
+        (Some(rustls::Error::AlertReceived(alert)), _) => match alert {
+            Alert::UnknownCA | Alert::BadCertificate | Alert::CertificateUnknown => {
+                ClientEnd::Distrusts
+            }
+            Alert::CloseNotify | Alert::UserCanceled => ClientEnd::Left,
+            _ => ClientEnd::Other,
+        },
+        (
+            None,
+            io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::NotConnected,
+        ) => ClientEnd::Left,
+        _ => ClientEnd::Other,
+    }
+}
+
 async fn intercept_tls(
     app: Arc<App>,
     client: Rewind,
@@ -304,13 +337,22 @@ async fn intercept_tls(
     let tls = match h1::within(limit, HANDSHAKE, start.into_stream(config)).await {
         Ok(tls) => tls,
         Err(e) => {
+            let ended = client_end(&e);
+            // Browsers open connections to spare and close them unused: nothing went wrong.
+            if refusal.is_none() && ended == ClientEnd::Left {
+                return Ok(());
+            }
             let head = format!(
                 "CONNECT {} HTTP/1.1\r\n\r\n",
                 upstream::authority(&host, port, 0)
             );
             let mut ex = Exchange::new(app, "proxy", "https", &host, port, head.as_bytes());
             ex.fail(refusal.unwrap_or_else(|| {
-                format!("TLS handshake with the client failed (is the Hermes CA trusted?): {e}")
+                let hint = match ended {
+                    ClientEnd::Distrusts => " (is the Hermes CA trusted?)",
+                    _ => "",
+                };
+                format!("TLS handshake with the client failed{hint}: {e}")
             }));
             return Ok(());
         }

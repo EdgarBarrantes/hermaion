@@ -7,8 +7,7 @@ use std::time::Duration;
 
 use axum::extract::State;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use tokio::time::{Instant, timeout};
 
 use super::AppState;
@@ -23,6 +22,8 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SUBSCRIBERS: usize = 32;
 /// Close code: events were lost, reload and reconnect.
 const FELL_BEHIND: u16 = 4008;
+/// Close code: every place is taken.
+const TOO_MANY: u16 = 4009;
 
 static OPEN: AtomicUsize = AtomicUsize::new(0);
 
@@ -45,20 +46,25 @@ impl Drop for Place {
 }
 
 pub async fn events(State(app): State<AppState>, ws: WebSocketUpgrade) -> Response {
+    // Nothing is expected from the subscriber.
+    let ws = ws.max_message_size(4096);
     let Some(place) = Place::take() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            axum::Json(serde_json::json!({ "error": "too many event subscribers" })),
-        )
-            .into_response();
+        // A page cannot see the status of a refused handshake, only the code of a close.
+        return ws.on_upgrade(|socket| {
+            close(
+                socket,
+                Some(CloseFrame {
+                    code: TOO_MANY,
+                    reason: "too many subscribers".into(),
+                }),
+            )
+        });
     };
     let events = app.events.subscribe();
-    // Nothing is expected from the subscriber.
-    ws.max_message_size(4096)
-        .on_upgrade(move |socket| async move {
-            feed(socket, events).await;
-            drop(place);
-        })
+    ws.on_upgrade(move |socket| async move {
+        feed(socket, events).await;
+        drop(place);
+    })
 }
 
 /// Events waiting for the next flush; updates to one flow collapse into its latest state.
@@ -89,27 +95,8 @@ impl Batch {
                 self.flows.insert(flow.id, self.events.len());
             }
             Event::FlowsCleared => self.flows.clear(),
-            Event::WsMore { flow_id } => {
-                if !self.more.insert(*flow_id) {
-                    return;
-                }
-            }
-            Event::InterceptChanged { seq, .. } => {
-                // Only the count of passed messages moved: the latest says it all.
-                if let Some(last) = self.events.last_mut()
-                    && let Event::InterceptChanged {
-                        seq: before,
-                        added: None,
-                        removed,
-                        ..
-                    } = &**last
-                    && before == seq
-                    && removed.is_empty()
-                {
-                    *last = event;
-                    return;
-                }
-            }
+            Event::WsMore { flow_id } if !self.more.insert(*flow_id) => return,
+            // Not `InterceptChanged`: a missing number means a lost step to the subscriber.
             _ => {}
         }
         self.bytes += event.cost();
@@ -157,7 +144,18 @@ async fn feed(mut socket: WebSocket, mut events: Subscription) {
             return;
         }
     };
-    let _ = timeout(Duration::from_secs(1), socket.send(Message::Close(close))).await;
+    self::close(socket, close).await;
+}
+
+/// Say why, and give the subscriber a moment to answer: ending the connection on something it
+/// has just sent could overtake the reason.
+async fn close(mut socket: WebSocket, why: Option<CloseFrame>) {
+    let _ = timeout(Duration::from_secs(1), async {
+        if socket.send(Message::Close(why)).await.is_ok() {
+            while let Some(Ok(_)) = socket.recv().await {}
+        }
+    })
+    .await;
 }
 
 /// False when the subscriber is gone or too slow; dropping the socket disconnects it.

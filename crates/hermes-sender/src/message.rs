@@ -123,6 +123,8 @@ fn may_have_transfer_encoding(head: &[u8]) -> bool {
 ///   (odd spacing, control bytes, a missing colon, a bare CR before it) is returned unchanged,
 ///   `Content-Length` included: request smuggling needs the two to disagree.
 /// * The first `Content-Length` line has its value replaced; later duplicates stay as given.
+/// * If that line is folded (the next one starts with a space or a tab, so its value goes on
+///   there) the request is returned unchanged.
 /// * With none, one is added as the last header if the body is not empty, or the method is
 ///   POST, PUT or PATCH.
 /// * A request with no blank line after the headers is returned unchanged.
@@ -140,6 +142,10 @@ pub fn update_content_length(raw: &[u8]) -> Vec<u8> {
     if let Some(h) = head.headers.iter().find(|h| h.is("content-length")) {
         // `raw` sub-slices `raw`, so its offset gives the line position.
         let line_start = h.raw.as_ptr() as usize - raw.as_ptr() as usize;
+        let next = raw[..end].get(line_start + h.raw.len());
+        if matches!(next, Some(b' ' | b'\t')) {
+            return raw.to_vec();
+        }
         let line = strip_eol(h.raw);
         let colon = h.name.len();
         let ws = line[colon + 1..]

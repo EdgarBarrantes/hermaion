@@ -511,7 +511,7 @@ async fn the_intercept_queue_is_capped_and_announced_in_steps() {
     let mut largest = 0;
     let mut apply = |e: &Value, ids: &mut std::collections::BTreeSet<u64>| {
         let s = e["seq"].as_u64().unwrap();
-        assert!(s == seq || s == seq + 1, "a step is missing: {seq} to {s}");
+        assert_eq!(s, seq + 1, "a step is missing");
         seq = s;
         largest = largest.max(e.to_string().len());
         if let Some(a) = e["added"].as_object() {

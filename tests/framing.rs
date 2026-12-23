@@ -791,10 +791,10 @@ async fn silent_clients_are_closed() {
     let mut tunnel = env.tunnel(up).await;
     // Finishes one exchange and then idles.
     let mut idle = proxy(&env).await;
+    let t = Instant::now();
     send(&mut idle, get(up, "/idle")).await;
     assert!(read_response(&mut idle).await.ends_with("real-B"));
 
-    let t = Instant::now();
     let (a, b, c, d) = tokio::join!(
         read_closed(&mut silent, Duration::from_secs(8)),
         read_closed(&mut partial, Duration::from_secs(8)),
@@ -809,7 +809,7 @@ async fn silent_clients_are_closed() {
     assert!(c.is_empty(), "{}", text(&c));
     assert!(d.0.is_empty(), "{}", text(&d.0));
     // The keep-alive wait is the longer one.
-    assert!(d.1 >= Duration::from_millis(1800), "{:?}", d.1);
+    assert!(d.1 >= Duration::from_secs(2), "{:?}", d.1);
 }
 
 #[tokio::test]
@@ -1358,7 +1358,7 @@ async fn app_listener_drops_silent_connections_and_keeps_busy_ones() {
     let env = start().await;
     timeouts(
         &env,
-        json!({"head_timeout_s": 1, "client_idle_timeout_s": 2}),
+        json!({"head_timeout_s": 1, "client_idle_timeout_s": 3}),
     )
     .await;
     let status = format!(
@@ -1373,7 +1373,7 @@ async fn app_listener_drops_silent_connections_and_keeps_busy_ones() {
         .unwrap();
     let slow = server(|mut tcp, _| async move {
         read_head(&mut tcp).await;
-        tokio::time::sleep(Duration::from_millis(3500)).await;
+        tokio::time::sleep(Duration::from_millis(4500)).await;
         let _ = tcp
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nlate")
             .await;
@@ -1386,7 +1386,10 @@ async fn app_listener_drops_silent_connections_and_keeps_busy_ones() {
     let long_call = env.post("/send", send);
 
     let quiet = async {
+        // The clocks start before the step that starts the limit, so that a busy machine can only
+        // add to what is measured. The upper bounds tell one limit from the next.
         // Says nothing at all: gone after the head limit.
+        let t = Instant::now();
         let mut silent = TcpStream::connect(env.app).await.unwrap();
         // Stops part way through a request head: gone after the idle limit.
         let mut partial = TcpStream::connect(env.app).await.unwrap();
@@ -1396,24 +1399,22 @@ async fn app_listener_drops_silent_connections_and_keeps_busy_ones() {
         idle.write_all(status.as_bytes()).await.unwrap();
         assert!(read_response(&mut idle).await.starts_with("HTTP/1.1 200"));
 
-        let t = Instant::now();
         read_closed(&mut silent, Duration::from_secs(5)).await;
         let gone = t.elapsed();
         assert!(
-            gone >= Duration::from_millis(900) && gone < Duration::from_millis(1800),
+            gone >= Duration::from_secs(1) && gone < Duration::from_millis(2800),
             "{gone:?}"
         );
+        let t = Instant::now();
         idle.write_all(status.as_bytes()).await.unwrap();
         assert!(read_response(&mut idle).await.starts_with("HTTP/1.1 200"));
-
-        let t = Instant::now();
-        read_closed(&mut idle, Duration::from_secs(5)).await;
+        read_closed(&mut idle, Duration::from_secs(8)).await;
         let gone = t.elapsed();
         assert!(
-            gone >= Duration::from_millis(1900) && gone < Duration::from_secs(4),
+            gone >= Duration::from_secs(3) && gone < Duration::from_secs(7),
             "{gone:?}"
         );
-        read_closed(&mut partial, Duration::from_secs(5)).await;
+        read_closed(&mut partial, Duration::from_secs(8)).await;
     };
     let (flow, ()) = tokio::join!(long_call, quiet);
     assert_eq!(flow["status"], 200, "{flow}");

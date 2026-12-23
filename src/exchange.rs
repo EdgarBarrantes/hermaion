@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crate::app::App;
+use crate::budget::Body;
 use crate::codec;
 use crate::intercept::{Decision, Kind};
 use crate::model::*;
@@ -15,33 +16,48 @@ use crate::rules::RuleTarget;
 /// Largest body held in memory for intercept or a body rule. Larger ones pass through.
 pub const MAX_BUFFER: usize = 64 << 20;
 
-/// A message being recorded; the stored body stops at `cap`.
-#[derive(Default)]
+/// The flow's text when a body was not recorded whole for want of memory.
+const CUT: &str = "note: not recorded whole, too many large bodies were on their way at once \
+(setting record_memory_mb); the traffic itself was not changed";
+
+/// A message being recorded; the stored body stops at `cap`, or earlier when the memory all
+/// exchanges share is used up.
 pub struct Capture {
-    pub msg: StoredMessage,
-    pub total: u64,
+    head: Vec<u8>,
+    body: Body,
+    truncated: bool,
+    total: u64,
     cap: usize,
     /// Changed since it was last sent to the store.
     dirty: bool,
+    /// The store has it cut short for want of memory.
+    cut: bool,
 }
 
 impl Capture {
+    fn new(app: &App, flow_id: u64, kind: MsgKind) -> Capture {
+        Capture {
+            head: Vec::new(),
+            body: Body::new(app.budget.clone(), (flow_id, kind as u8)),
+            truncated: false,
+            total: 0,
+            cap: app.settings().max_body(),
+            dirty: false,
+            cut: false,
+        }
+    }
+
     pub fn push(&mut self, data: &[u8]) {
         self.total += data.len() as u64;
         self.dirty |= !data.is_empty();
-        let room = self.cap.saturating_sub(self.msg.body.len());
-        self.msg
-            .body
-            .extend_from_slice(&data[..data.len().min(room)]);
-        self.msg.truncated |= data.len() > room;
+        self.truncated |= !self.body.push(data, self.cap);
     }
 
     fn set(&mut self, head: &[u8], body: &[u8]) {
-        self.msg = StoredMessage {
-            head: head.to_vec(),
-            body: Vec::new(),
-            truncated: false,
-        };
+        self.head = head.to_vec();
+        self.body.clear();
+        self.truncated = false;
+        self.cut = false;
         self.total = 0;
         self.dirty = true;
         self.push(body);
@@ -49,7 +65,31 @@ impl Capture {
 
     /// The message, if the store does not have this version yet.
     fn unsaved(&mut self) -> Option<StoredMessage> {
-        std::mem::take(&mut self.dirty).then(|| self.msg.clone())
+        std::mem::take(&mut self.dirty).then(|| {
+            // Read first: another exchange can cut the body at any time.
+            let body = self.body.copy();
+            self.cut = self.body.is_cut();
+            StoredMessage {
+                head: self.head.clone(),
+                body,
+                truncated: self.truncated || self.cut,
+            }
+        })
+    }
+
+    /// The same for the last time: the body is handed over, not copied. The flag says whether
+    /// it is incomplete for want of memory.
+    fn last(&mut self) -> (Option<StoredMessage>, bool) {
+        let body = self.body.take();
+        if self.dirty {
+            self.cut = self.body.is_cut();
+        }
+        let message = std::mem::take(&mut self.dirty).then(|| StoredMessage {
+            head: std::mem::take(&mut self.head),
+            body,
+            truncated: self.truncated || self.cut,
+        });
+        (message, self.cut)
     }
 }
 
@@ -85,7 +125,6 @@ impl Exchange {
         port: u16,
         request_head: &[u8],
     ) -> Exchange {
-        let cap = app.settings().max_body();
         let mut flow = Flow {
             id: app.store.new_flow_id(),
             ts: now_ms(),
@@ -97,10 +136,7 @@ impl Exchange {
         };
         read_request_line(&mut flow, request_head);
         flow.in_scope = app.scope().matches(scheme, host, port, &flow.path);
-        let mut request = Capture {
-            cap,
-            ..Default::default()
-        };
+        let mut request = Capture::new(&app, flow.id, MsgKind::Request);
         request.set(request_head, b"");
         app.in_flight.fetch_add(1, Ordering::Relaxed);
         Exchange {
@@ -213,7 +249,7 @@ impl Exchange {
             self.request.lock().unwrap().set(&h, b);
         } else {
             let mut req = self.request.lock().unwrap();
-            req.msg.head = h.clone();
+            req.head = h.clone();
             req.dirty = true;
         }
 
@@ -366,11 +402,9 @@ impl Exchange {
     }
 
     fn record_response(&mut self, h: &[u8], body: &[u8]) {
-        let cap = self.app.settings().max_body();
-        let response = self.response.get_or_insert_with(|| Capture {
-            cap,
-            ..Default::default()
-        });
+        let response = self
+            .response
+            .get_or_insert_with(|| Capture::new(&self.app, self.flow.id, MsgKind::Response));
         response.set(h, body);
         self.flow.status = head::status_code(h);
         self.flow.mime = content_type(h).map(|t| codec::short_mime(t).to_string());
@@ -396,17 +430,45 @@ impl Exchange {
         }
         self.finished = true;
         self.flow.duration_ms = Some(self.started.elapsed().as_millis() as u64);
-        self.publish();
-        self.save_response();
-        let store = &self.app.store;
-        if let Some((head, body)) = self.original_request.take() {
-            let body = body.unwrap_or_else(|| self.request.lock().unwrap().msg.body.clone());
-            let msg = StoredMessage {
+        let original = self.original_request.take().map(|(head, body)| {
+            let streamed = || {
+                let req = self.request.lock().unwrap();
+                (req.body.copy(), req.truncated || req.body.is_cut())
+            };
+            let (body, truncated) = body.map_or_else(streamed, |b| (b, false));
+            StoredMessage {
                 head,
                 body,
-                truncated: false,
-            };
-            store.put_message(self.flow.id, MsgKind::OriginalRequest, msg);
+                truncated,
+            }
+        });
+        let (request, request_cut) = {
+            let mut req = self.request.lock().unwrap();
+            self.flow.req_len = req.total;
+            req.last()
+        };
+        let (response, response_cut) = match &mut self.response {
+            Some(r) => r.last(),
+            None => (None, false),
+        };
+        if request_cut || response_cut {
+            self.flow.error.get_or_insert_with(|| CUT.into());
+        }
+        // The row goes first: messages are only kept for flows that exist.
+        let store = &self.app.store;
+        if self.published {
+            store.update_flow(self.flow.clone());
+        } else {
+            store.insert_flow(self.flow.clone());
+        }
+        for (kind, message) in [
+            (MsgKind::Request, request),
+            (MsgKind::Response, response),
+            (MsgKind::OriginalRequest, original),
+        ] {
+            if let Some(message) = message {
+                store.put_message(self.flow.id, kind, message);
+            }
         }
     }
 }

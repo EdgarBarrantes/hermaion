@@ -372,6 +372,7 @@ pub(crate) fn finish_flow(
         }
     });
     flow.duration_ms = Some(ex.timings.total_ms);
+    (flow.reused, flow.retried) = (ex.reused, ex.retried);
     Finished {
         request,
         response,

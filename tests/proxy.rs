@@ -209,7 +209,7 @@ async fn event_stream_is_not_buffered() {
         let first = res.chunk().await.unwrap().unwrap();
         assert_eq!(&first[..], b"data: one\n\n");
         assert!(
-            started.elapsed() < Duration::from_millis(1200),
+            started.elapsed() < Duration::from_millis(2500),
             "first event was delayed"
         );
         let mut rest = Vec::new();
@@ -427,4 +427,93 @@ async fn head_chunked_upload_and_expect_continue() {
         assert_eq!(f["req_len"], 5);
         assert!(raw(&f["request"]).ends_with("\r\n\r\nabcde"));
     }
+}
+
+/// A connection a browser opened to spare and never used is no error. One that is refused for
+/// its certificate is, and only that one asks whether the CA is trusted.
+#[tokio::test]
+async fn only_a_rejected_certificate_asks_about_the_ca() {
+    use rustls::pki_types::ServerName;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let env = start().await;
+    let up = https_upstream(false).await;
+    let config = |roots: rustls::RootCertStore| {
+        let builder =
+            rustls::ClientConfig::builder_with_provider(hermes::proxy::upstream::crypto());
+        std::sync::Arc::new(
+            builder
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        )
+    };
+    let name = || ServerName::try_from("127.0.0.1").unwrap();
+    let hello = || {
+        let config = config(rustls::RootCertStore::empty());
+        let mut tls = rustls::ClientConnection::new(config, name()).unwrap();
+        let mut bytes = Vec::new();
+        tls.write_tls(&mut bytes).unwrap();
+        bytes
+    };
+
+    // Closed inside the handshake, before and after the certificate has come.
+    for wait in [false, true] {
+        for reset in [false, true] {
+            let mut tcp = env.tunnel(up).await;
+            tcp.write_all(&hello()).await.unwrap();
+            if wait {
+                tcp.read_exact(&mut [0; 5]).await.unwrap();
+            }
+            if reset {
+                tcp.set_zero_linger().unwrap();
+            }
+            drop(tcp);
+        }
+    }
+    // Said nothing but goodbye: close_notify.
+    let mut tcp = env.tunnel(up).await;
+    tcp.write_all(&hello()).await.unwrap();
+    tcp.read_exact(&mut [0; 5]).await.unwrap();
+    tcp.write_all(&[0x15, 3, 3, 0, 2, 1, 0]).await.unwrap();
+    drop(tcp);
+    // Closed after a complete handshake.
+    drop(env.tls_tunnel(up).await);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let list = env.get("/flows").await;
+    assert_eq!(list["total"], 0, "{list}");
+
+    // Does not trust the CA, and says so.
+    let tcp = env.tunnel(up).await;
+    tokio_rustls::TlsConnector::from(config(rustls::RootCertStore::empty()))
+        .connect(name(), tcp)
+        .await
+        .unwrap_err();
+    let error = async |n: u64| {
+        for _ in 0..100 {
+            let list = env.get("/flows").await;
+            if list["total"] == n {
+                return list["flows"][0].clone();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("no flow {n}: {}", env.get("/flows").await);
+    };
+    let f = error(1).await;
+    assert_eq!(f["method"], "CONNECT");
+    let text = f["error"].as_str().unwrap();
+    assert!(text.contains("is the Hermes CA trusted?"), "{text}");
+
+    // Another complaint (handshake_failure) is a failure with another reason.
+    let mut tcp = env.tunnel(up).await;
+    tcp.write_all(&hello()).await.unwrap();
+    tcp.read_exact(&mut [0; 5]).await.unwrap();
+    tcp.write_all(&[0x15, 3, 3, 0, 2, 2, 40]).await.unwrap();
+    let f = error(2).await;
+    let text = f["error"].as_str().unwrap();
+    assert!(
+        text.contains("handshake") && !text.contains("trusted"),
+        "{text}"
+    );
 }

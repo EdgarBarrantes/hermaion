@@ -4,6 +4,7 @@ pub mod actions;
 pub mod api;
 pub mod app;
 pub mod browser;
+pub mod budget;
 pub mod ca;
 pub mod codec;
 pub mod events;

@@ -38,7 +38,7 @@ struct Queue {
     /// Sum of the held messages.
     bytes: usize,
     last_id: u64,
-    /// Changes so far, so that a reader can tell whether it missed one.
+    /// Events so far: each has the next number, so a reader can tell whether it missed one.
     seq: u64,
     /// Messages let through because the queue was full, since intercept was switched on.
     passed: u64,
@@ -154,8 +154,8 @@ impl Intercept {
     }
 
     /// The switches and the queue. The oldest messages come with their content, until 16 MiB
-    /// have been shown; the others have `message: null`.
-    pub fn state_with_queue(&self) -> InterceptState {
+    /// have been shown; the others have `message: null`. Without `bodies` all of them do.
+    pub fn state_with_queue(&self, bodies: bool) -> InterceptState {
         let (mut state, items) = {
             let queue = self.queue.lock().unwrap();
             let state = InterceptState {
@@ -172,7 +172,7 @@ impl Intercept {
         let mut shown = 0;
         for (mut item, msg) in items {
             events::cut_flow(&mut item.summary);
-            let message = (shown < MAX_LISTED).then(|| msg.to_message(true));
+            let message = (bodies && shown < MAX_LISTED).then(|| msg.to_message(true));
             shown += message.as_ref().map_or(0, |m| m.head_len + m.body_len);
             state.queue.push(InterceptEntry { item, message });
         }
@@ -184,7 +184,8 @@ impl Intercept {
         held.map(|h| (h.item.clone(), h.msg.clone())).collect()
     }
 
-    /// Announce one step. Sent under the lock, so the steps arrive in the order they happened.
+    /// Announce one step. Every event goes through here and takes the next number, whatever it
+    /// says. Sent under the lock, so the steps arrive in the order they happened.
     fn changed(
         &self,
         queue: &mut MutexGuard<Queue>,
@@ -192,10 +193,6 @@ impl Intercept {
         removed: Vec<u64>,
     ) {
         queue.seq += 1;
-        self.announce(queue, added, removed);
-    }
-
-    fn announce(&self, queue: &Queue, added: Option<InterceptSummary>, removed: Vec<u64>) {
         self.events.send(Event::InterceptChanged {
             enabled: self.enabled.load(Ordering::Acquire),
             responses: self.responses.load(Ordering::Acquire),
@@ -232,7 +229,7 @@ impl Intercept {
                 || !queue.held.is_empty() && queue.bytes + bytes > MAX_HELD_BYTES
             {
                 queue.passed += 1;
-                self.announce(&queue, None, Vec::new());
+                self.changed(&mut queue, None, Vec::new());
                 return Decision::Forward(None);
             }
             queue.last_id += 1;

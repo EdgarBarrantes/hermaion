@@ -27,6 +27,10 @@ pub struct Flow {
     pub error: Option<String>,
     pub comment: String,
     pub highlight: Option<String>,
+    /// Of a send: answered over a connection that had carried an earlier request.
+    pub reused: bool,
+    /// Of a send: sent a second time, because a kept connection turned out to be dead.
+    pub retried: bool,
 }
 
 /// Which stored message of a flow.
@@ -158,6 +162,10 @@ pub struct Settings {
     pub upstream_proxy: Option<String>,
     pub verify_upstream_tls: bool,
     pub max_body_mb: u32,
+    /// Memory for all bodies being recorded at one time.
+    pub record_memory_mb: u32,
+    /// Size of the project on disk from which bodies are no longer stored; 0 means no limit.
+    pub max_project_mb: u32,
     pub intercept_skip_mime: Vec<String>,
     /// Proxy connections served at once; lowered when the limit on open files asks for it.
     pub max_proxy_connections: u32,
@@ -182,6 +190,8 @@ impl Default for Settings {
             upstream_proxy: None,
             verify_upstream_tls: false,
             max_body_mb: 10,
+            record_memory_mb: 256,
+            max_project_mb: 4096,
             intercept_skip_mime: ["image", "font", "css"].map(String::from).to_vec(),
             max_proxy_connections: 512,
             client_idle_timeout_s: 120,
@@ -197,6 +207,25 @@ impl Settings {
     pub fn max_body(&self) -> usize {
         (self.max_body_mb as usize) << 20
     }
+
+    pub fn record_memory(&self) -> usize {
+        (self.record_memory_mb as usize) << 20
+    }
+
+    pub fn max_project(&self) -> u64 {
+        (self.max_project_mb as u64) << 20
+    }
+}
+
+/// How full the project is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct Storage {
+    /// In use in the database file.
+    pub used_bytes: u64,
+    /// 0 means no limit.
+    pub limit_bytes: u64,
+    /// Bodies are not stored at the moment.
+    pub full: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -228,6 +257,9 @@ pub struct AttackResult {
     pub resp_len: Option<u64>,
     pub duration_ms: Option<u64>,
     pub error: Option<String>,
+    /// As in [`Flow`].
+    pub reused: bool,
+    pub retried: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

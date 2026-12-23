@@ -100,6 +100,8 @@ pub fn flow_line(f: &Flow) -> String {
         (f.in_scope, "in-scope"),
         (f.edited, "edited"),
         (f.is_websocket, "websocket"),
+        (f.reused, "reused connection"),
+        (f.retried, "sent twice"),
     ] {
         if on {
             out.push_str(&format!(" [{name}]"));

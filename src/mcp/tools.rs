@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use axum::http::StatusCode;
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -9,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::view::{self, DEFAULT_BODY, MAX_BODY, Window};
 use super::{active, codecs};
+use crate::api::ApiError;
 use crate::app::App;
 use crate::gate::{self, ScopeGate};
 use crate::model::{Flow, InterceptItem, InterceptSummary, StoredMessage, Target};
@@ -27,8 +29,24 @@ pub fn args<T: DeserializeOwned>(value: Value) -> Result<T, String> {
     serde_json::from_value(value).map_err(|e| format!("bad arguments: {e}"))
 }
 
+/// What a model is told of an error inside Hermes: what it can do about it. The text of the
+/// error can name files of the data directory, and only the log gets it.
+const INTERNAL: &str = "Hermes had an internal error; your arguments are not the cause. Try once \
+more. If it happens again, stop and tell the user: the details are in the log of Hermes. If \
+this call sends requests, look in list_flows first, they may have gone out.";
+
 pub fn failed(e: anyhow::Error) -> String {
-    format!("failed: {e}")
+    tracing::error!("MCP: {e:#}");
+    INTERNAL.into()
+}
+
+/// The text of an API error. An internal one has been logged where it was made.
+fn api_failed(e: ApiError) -> String {
+    if e.0.is_server_error() && e.0 != StatusCode::SERVICE_UNAVAILABLE {
+        INTERNAL.into()
+    } else {
+        e.1
+    }
 }
 
 /// `None` when there is no such tool.
@@ -390,7 +408,7 @@ async fn status(app: &App, a: Value) -> Outcome {
     Ok(format!(
         "Hermes {} running, project {}\nproxy {}\nui http://{}/\nflows {flows}\nscope: {} include, \
          {} exclude rules{}\nintercept: enabled={enabled} responses={responses} \
-         scope_only={scope_only} held={queued}",
+         scope_only={scope_only} held={queued}{}",
         env!("CARGO_PKG_VERSION"),
         app.project,
         app.proxy_addr,
@@ -399,6 +417,12 @@ async fn status(app: &App, a: Value) -> Outcome {
         scope.source.exclude.len(),
         if scope.is_empty() {
             " (nothing is in scope: send_request and intruder_start will refuse)"
+        } else {
+            ""
+        },
+        if app.store.storage().full {
+            "\nthe project is full (setting max_project_mb): new bodies are not stored, only \
+             heads. Tell the user; deleting flows or raising the limit helps"
         } else {
             ""
         },
@@ -466,7 +490,7 @@ fn split_filters<T: DeserializeOwned>(mut a: Value) -> Result<(Filters, T), Stri
 /// As the REST route: searches in bodies wait for each other and are cut after 30 s.
 async fn find_flows(app: &App, filter: FlowFilter) -> Result<(Vec<Flow>, u64), String> {
     let found = crate::api::find_flows(app, filter).await;
-    found.map_err(|e| format!("failed: {}", e.1))
+    found.map_err(api_failed)
 }
 
 async fn list_flows(app: &App, a: Value) -> Outcome {
@@ -869,7 +893,7 @@ async fn set_scope(app: &App, a: Value) -> Outcome {
     let text = serde_json::to_string(&new).map_err(|e| e.to_string())?;
     app.set_scope(new)
         .await
-        .map_err(|e| format!("scope not changed: {e}"))?;
+        .map_err(|e| format!("scope not changed: {}", api_failed(ApiError::rejected(e))))?;
     Ok(format!("scope changed\nold: {old}\nnew: {text}"))
 }
 

@@ -62,6 +62,33 @@ fn content_length_rules() {
     }
 }
 
+/// Changing one line of a folded header would leave the rest of its old value behind. The UI
+/// leaves such a request alone too.
+#[test]
+fn a_folded_content_length_is_left_alone() {
+    for request in [
+        &b"POST / HTTP/1.1\r\nContent-Length: 1\r\n 2\r\n\r\nabc"[..],
+        b"POST / HTTP/1.1\r\nContent-Length:\r\n\t12\r\nHost: x\r\n\r\nabc",
+        b"POST / HTTP/1.1\nContent-Length: 1\n \n\nabc",
+        // The first one decides, as it does when there are several.
+        b"POST / HTTP/1.1\r\nContent-Length: 1\r\n 2\r\nContent-Length: 9\r\n\r\nabc",
+    ] {
+        assert_eq!(
+            update_content_length(request),
+            request,
+            "{}",
+            String::from_utf8_lossy(request)
+        );
+    }
+    // Another header's folded lines change nothing.
+    assert_eq!(
+        update_content_length(
+            b"POST / HTTP/1.1\r\nX: a\r\n b\r\nContent-Length: 1\r\nY: a\r\n b\r\n\r\nabc"
+        ),
+        b"POST / HTTP/1.1\r\nX: a\r\n b\r\nContent-Length: 3\r\nY: a\r\n b\r\n\r\nabc"
+    );
+}
+
 /// Review finding 1: smuggling requests carry both headers on purpose.
 #[test]
 fn finding_1_transfer_encoding_leaves_content_length_alone() {

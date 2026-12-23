@@ -3,9 +3,14 @@
 //! measured in bytes: whoever records traffic waits in [`Store::room`] or
 //! [`Store::record_ws`] while it is full. Reads use their own connections. They wait for what
 //! was sent before them to be committed, but only for a moment when the writer is far behind.
+//! What the user asks for (a new scope, a cleared history) does not wait for the queue either:
+//! it is applied to the database at once and to what is still queued on its way in, see [`Ahead`].
+//!
+//! The project has a size from which bodies are no longer stored, see [`Disk`].
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -78,7 +83,8 @@ const WS_EVENT_BYTES: usize = 512 << 10;
 const WS_EVENT_WINDOW: Duration = Duration::from_millis(100);
 
 const FLOW_COLS: &str = "id, ts, source, method, scheme, host, port, path, http_version, status, \
- req_len, resp_len, mime, duration_ms, in_scope, is_websocket, edited, error, comment, highlight";
+ req_len, resp_len, mime, duration_ms, in_scope, is_websocket, edited, error, comment, highlight, \
+ reused, retried";
 
 fn row_to_flow(r: &Row) -> rusqlite::Result<Flow> {
     Ok(Flow {
@@ -102,10 +108,199 @@ fn row_to_flow(r: &Row) -> rusqlite::Result<Flow> {
         error: r.get(17)?,
         comment: r.get(18)?,
         highlight: r.get(19)?,
+        reused: r.get(20)?,
+        retried: r.get(21)?,
     })
 }
 
+/// The store has been closed: Hermes is stopping.
+#[derive(Debug)]
+pub struct Closed;
+
+impl std::fmt::Display for Closed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("store is closed")
+    }
+}
+
+impl std::error::Error for Closed {}
+
 type Job = Box<dyn FnOnce(&Connection, &Events) + Send>;
+type Urgent = Box<dyn FnOnce(&Connection, &Events, &mut Ahead) + Send>;
+
+/// Added to the tables of projects from before they existed.
+const NEW_COLUMNS: [(&str, &str); 4] = [
+    ("flows", "reused"),
+    ("flows", "retried"),
+    ("attack_results", "reused"),
+    ("attack_results", "retried"),
+];
+
+fn add_columns(c: &Connection) -> rusqlite::Result<()> {
+    for (table, column) in NEW_COLUMNS {
+        let known = c
+            .prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?
+            .exists([table, column])?;
+        if !known {
+            c.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
+            ))?;
+        }
+    }
+    Ok(())
+}
+
+/// Changes that were made ahead of the queue and also hold for the flows still in it.
+#[derive(Default)]
+struct Ahead {
+    /// Flows not to be added, these or all, until the [`Op::Fence`] of that number: it was queued
+    /// when the deletion was asked for.
+    deleted: Vec<(u64, Option<HashSet<u64>>)>,
+    /// The scope since it was last changed. It stays: an exchange that began under the one
+    /// before can be recorded at any later time.
+    scope: Option<Arc<CompiledScope>>,
+}
+
+impl Ahead {
+    /// False when the flow has been deleted. Without its row, what follows for it is dropped too.
+    fn admit(&self, flow: &mut Flow) -> bool {
+        if let Some(scope) = &self.scope {
+            flow.in_scope = scope.matches(&flow.scheme, &flow.host, flow.port, &flow.path);
+        }
+        !self
+            .deleted
+            .iter()
+            .any(|(_, ids)| ids.as_ref().is_none_or(|ids| ids.contains(&flow.id)))
+    }
+
+    fn passed(&mut self, fence: u64) {
+        self.deleted.retain(|(f, _)| *f != fence);
+    }
+}
+
+/// The size of the project and its limit, as the writer last saw them.
+#[derive(Default)]
+struct Disk {
+    used: AtomicU64,
+    limit: AtomicU64,
+    full: AtomicBool,
+}
+
+impl Disk {
+    fn state(&self) -> Storage {
+        Storage {
+            used_bytes: self.used.load(Ordering::Acquire),
+            limit_bytes: self.limit.load(Ordering::Acquire),
+            full: self.full.load(Ordering::Acquire),
+        }
+    }
+}
+
+/// The writer's side of [`Disk`]. From the first body that does not fit, none is stored until
+/// a twentieth of the limit has been freed or the limit was changed: a project does not go in
+/// and out of being full with every body. Flows and heads are always stored.
+struct Meter {
+    disk: Arc<Disk>,
+    page: u64,
+    /// Written since the last look at the file.
+    added: u64,
+    limit: u64,
+    /// While full: the size at which bodies are stored again.
+    resume: u64,
+    announced: bool,
+}
+
+impl Meter {
+    fn new(c: &Connection, disk: Arc<Disk>) -> Meter {
+        let page = c.query_row("PRAGMA page_size", [], |r| r.get(0));
+        let mut meter = Meter {
+            disk,
+            page: page.unwrap_or(4096),
+            added: 0,
+            limit: 0,
+            resume: 0,
+            announced: false,
+        };
+        meter.look(c);
+        meter
+    }
+
+    /// Leave the body out of a message that has no room.
+    fn trim(&mut self, op: &mut Op) {
+        let bytes = op.stored();
+        let limit = self.disk.limit.load(Ordering::Acquire);
+        let used = self.disk.used.load(Ordering::Relaxed) + self.added;
+        let has_body = match op {
+            Op::Message { msg, .. } => !msg.body.is_empty(),
+            Op::Ws { .. } => true,
+            _ => false,
+        };
+        let full = self.disk.full.load(Ordering::Relaxed);
+        if !has_body || limit == 0 || !full && used + bytes <= limit {
+            self.added += bytes;
+            return;
+        }
+        if !full {
+            self.fill(used, limit);
+        }
+        match op {
+            Op::Message { msg, .. } => {
+                msg.body = Vec::new();
+                msg.truncated = true;
+            }
+            Op::Ws { rows, .. } => {
+                // What Hermes says about the recording is short and worth keeping.
+                for row in rows.iter_mut().filter(|r| r.opcode != "notice") {
+                    row.data = Vec::new();
+                }
+            }
+            _ => {}
+        }
+        self.added += op.stored();
+    }
+
+    fn fill(&mut self, used: u64, limit: u64) {
+        self.disk.full.store(true, Ordering::Release);
+        self.limit = limit;
+        self.resume = used.min(limit).saturating_sub(limit / 20);
+    }
+
+    /// Measure the database. Pages freed by a deletion stay in the file and are used again, so
+    /// they do not count.
+    fn look(&mut self, c: &Connection) {
+        let pages = |name: &str| -> rusqlite::Result<u64> {
+            c.prepare_cached(&format!("PRAGMA {name}"))?
+                .query_row([], |r| r.get(0))
+        };
+        if let (Ok(all), Ok(free)) = (pages("page_count"), pages("freelist_count")) {
+            let used = all.saturating_sub(free) * self.page;
+            self.disk.used.store(used, Ordering::Release);
+            self.added = 0;
+            let limit = self.disk.limit.load(Ordering::Acquire);
+            let full = self.disk.full.load(Ordering::Relaxed);
+            if full && (limit != self.limit || used < self.resume) {
+                self.disk.full.store(false, Ordering::Release);
+            }
+            // Over it already: the limit was lowered, or the project is from before it.
+            if limit > 0 && used >= limit {
+                self.fill(used, limit);
+            }
+            self.limit = limit;
+        }
+    }
+
+    /// Tell when the project has become full, or is no longer.
+    fn announce(&mut self, events: &Events) {
+        let storage = self.disk.state();
+        if storage.full != self.announced {
+            self.announced = storage.full;
+            if storage.full {
+                tracing::warn!("the project has reached max_project_mb: bodies are not stored");
+            }
+            events.send(Event::StorageChanged { storage });
+        }
+    }
+}
 
 enum Op {
     Insert(Flow),
@@ -138,6 +333,8 @@ enum Op {
     Job(Job),
     /// Wakes the writer for a job in the urgent queue.
     Nudge,
+    /// Ends a change made [`Ahead`] of the queue: what comes after this was sent after it.
+    Fence(u64),
     Shutdown,
 }
 
@@ -181,6 +378,16 @@ impl Op {
             }
             _ => 0,
         }
+    }
+
+    /// About what it takes in the database: without the spare room of its buffers.
+    fn stored(&self) -> u64 {
+        let bytes = match self {
+            Op::Message { msg, .. } => 256 + msg.head.len() + msg.body.len(),
+            Op::Ws { rows, .. } => rows.iter().map(|r| r.data.len() + 64).sum(),
+            _ => self.cost(),
+        };
+        bytes as u64
     }
 }
 
@@ -266,7 +473,9 @@ pub struct Store {
     tx: mpsc::Sender<Queued>,
     load: Arc<Load>,
     /// Jobs that need not wait for the queue.
-    urgent: mpsc::Sender<Job>,
+    urgent: mpsc::Sender<Urgent>,
+    fences: AtomicU64,
+    disk: Arc<Disk>,
     /// Bytes kept of WebSocket messages that inflated out of proportion, since the start.
     pub ws_excess: AtomicU64,
     writer: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -286,6 +495,7 @@ impl Store {
         conn.pragma_update(None, "journal_size_limit", 64 << 20)?;
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
+        add_columns(&conn)?;
         // Flows that were pending when the program last stopped will never finish.
         conn.execute(
             "UPDATE flows SET error = 'interrupted' WHERE status IS NULL AND error IS NULL",
@@ -307,13 +517,17 @@ impl Store {
         let next_attack = max("attacks")? + 1;
         let (tx, rx) = mpsc::channel();
         let (urgent, urgent_rx) = mpsc::channel();
+        let disk = Arc::<Disk>::default();
+        let meter = Meter::new(&conn, disk.clone());
         let writer = std::thread::Builder::new()
             .name("hermes-store".into())
-            .spawn(move || write_loop(conn, rx, urgent_rx, events))?;
+            .spawn(move || write_loop(conn, rx, urgent_rx, events, meter))?;
         Ok(Arc::new(Store {
             tx,
             load: Arc::default(),
             urgent,
+            fences: AtomicU64::new(0),
+            disk,
             ws_excess: AtomicU64::new(0),
             writer: Mutex::new(Some(writer)),
             path: path.to_path_buf(),
@@ -322,6 +536,22 @@ impl Store {
             next_ws,
             next_attack,
         }))
+    }
+
+    /// How much of the disk the project uses, as of the last commit.
+    pub fn storage(&self) -> Storage {
+        self.disk.state()
+    }
+
+    /// The size from which bodies are no longer stored; 0 means no limit.
+    pub fn set_max_size(&self, bytes: u64) {
+        self.disk.limit.store(bytes, Ordering::Release);
+        self.send(Op::Nudge);
+    }
+
+    /// Bytes waiting to be written.
+    pub fn queued(&self) -> usize {
+        self.load.bytes.load(Ordering::Acquire)
     }
 
     /// Commit what is queued and stop the writer.
@@ -414,7 +644,7 @@ impl Store {
         self.send(Op::Job(Box::new(move |c, e| {
             let _ = tx.send(f(c, e));
         })));
-        rx.await.map_err(|_| anyhow!("store is closed"))?
+        rx.await.map_err(|_| Closed)?
     }
 
     /// Run on the writer thread before what is queued. For writes that depend on nothing in the
@@ -424,11 +654,27 @@ impl Store {
         f: impl FnOnce(&Connection, &Events) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let (tx, rx) = oneshot::channel();
-        let _ = self.urgent.send(Box::new(move |c, e| {
+        let _ = self.urgent.send(Box::new(move |c, e, _| {
             let _ = tx.send(f(c, e));
         }));
         self.send(Op::Nudge);
-        rx.await.map_err(|_| anyhow!("store is closed"))?
+        rx.await.map_err(|_| Closed)?
+    }
+
+    /// As `write_now`, for a change that also has to hold for what is queued: `f` enters it in
+    /// [`Ahead`] under the number it is given.
+    async fn write_ahead<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Connection, &Events, &mut Ahead, u64) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (tx, rx) = oneshot::channel();
+        let fence = self.fences.fetch_add(1, Ordering::Relaxed);
+        let _ = self.urgent.send(Box::new(move |c, e, ahead| {
+            let _ = tx.send(f(c, e, ahead, fence));
+        }));
+        // After the job, so the writer never meets a fence whose job it has not seen.
+        self.send(Op::Fence(fence));
+        rx.await.map_err(|_| Closed)?
     }
 
     /// Wait for everything sent so far, but not for long. False when it was not done in time.
@@ -542,9 +788,10 @@ impl Store {
             .await
     }
 
-    /// Delete the listed flows, or all of them.
+    /// Delete the listed flows, or all of them, those still queued included. Returns how many
+    /// were in the database.
     pub async fn delete(&self, ids: Option<Vec<u64>>) -> Result<u64> {
-        self.write(move |c, events| {
+        self.write_ahead(move |c, events, ahead, fence| {
             let tx = c.unchecked_transaction()?;
             let deleted = match &ids {
                 None => {
@@ -564,6 +811,8 @@ impl Store {
                 }
             };
             tx.commit()?;
+            let ids = ids.map(HashSet::from_iter);
+            ahead.deleted.push((fence, ids));
             events.send(Event::FlowsCleared);
             Ok(deleted as u64)
         })
@@ -595,7 +844,8 @@ impl Store {
 
     /// Recompute `in_scope` on every flow after the scope changed.
     pub async fn rescope(&self, scope: Arc<CompiledScope>) -> Result<()> {
-        self.write(move |c, _| {
+        self.write_ahead(move |c, _, ahead, _| {
+            ahead.scope = Some(scope.clone());
             c.create_scalar_function("in_scope", 4, FunctionFlags::SQLITE_UTF8, move |ctx| {
                 let scheme: String = ctx.get(0)?;
                 let host: String = ctx.get(1)?;
@@ -681,7 +931,8 @@ impl Store {
         let after_n = after_n.min(i64::MAX as u64);
         self.read_settled(move |c| {
             let mut st = c.prepare_cached(
-                "SELECT n, payloads, flow_id, status, resp_len, duration_ms, error \
+                "SELECT n, payloads, flow_id, status, resp_len, duration_ms, error, \
+                 reused, retried \
                  FROM attack_results WHERE attack_id = ?1 AND n > ?2 ORDER BY n LIMIT ?3",
             )?;
             let rows = st.query_map(params![attack_id, after_n, limit], |r| {
@@ -693,6 +944,8 @@ impl Store {
                     resp_len: r.get(4)?,
                     duration_ms: r.get(5)?,
                     error: r.get(6)?,
+                    reused: r.get(7)?,
+                    retried: r.get(8)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1110,14 +1363,17 @@ impl Announce {
 fn write_loop(
     conn: Connection,
     rx: mpsc::Receiver<Queued>,
-    urgent: mpsc::Receiver<Job>,
+    urgent: mpsc::Receiver<Urgent>,
     events: Events,
+    mut meter: Meter,
 ) {
+    let mut ahead = Ahead::default();
     let mut announce = Announce::new();
     let mut stop = false;
     while !stop && let Ok(first) = rx.recv() {
         let mut next = Some(first);
         let mut job = None;
+        let mut fence = None;
         // Given back after the commit.
         let mut shares = Vec::new();
         announce.begin(&events);
@@ -1125,15 +1381,21 @@ fn write_loop(
             tracing::error!("store: {e}");
         }
         let mut bytes = 0;
-        while let Some(Queued { op, share }) = next.take() {
+        while let Some(Queued { mut op, share }) = next.take() {
             bytes += share.bytes;
             shares.push(share);
             match op {
                 Op::Job(j) => job = Some(j),
                 Op::Nudge => {}
+                Op::Fence(n) => fence = Some(n),
                 Op::Shutdown => stop = true,
-                op => {
-                    if let Err(e) = apply(&conn, op, &mut announce) {
+                _ => {
+                    let admitted = match &mut op {
+                        Op::Insert(flow) => ahead.admit(flow),
+                        _ => true,
+                    };
+                    meter.trim(&mut op);
+                    if admitted && let Err(e) = apply(&conn, op, &mut announce) {
                         tracing::error!("store: {e}");
                     }
                     if shares.len() < BATCH_OPS && bytes < BATCH_BYTES {
@@ -1153,8 +1415,14 @@ fn write_loop(
         }
         give_back(shares);
         while let Ok(job) = urgent.try_recv() {
-            job(&conn, &events);
+            job(&conn, &events, &mut ahead);
         }
+        if let Some(fence) = fence {
+            ahead.passed(fence);
+        }
+        // Before the job: whoever waits for it can read the size.
+        meter.look(&conn);
+        meter.announce(&events);
         if let Some(job) = job {
             job(&conn, &events);
         }
@@ -1176,12 +1444,12 @@ fn apply(c: &Connection, op: Op, events: &mut Announce) -> rusqlite::Result<()> 
     match op {
         Op::Insert(f) => {
             c.prepare_cached(&format!(
-                "INSERT INTO flows({FLOW_COLS}) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)"
+                "INSERT INTO flows({FLOW_COLS}) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)"
             ))?
             .execute(params![
                 f.id, f.ts, f.source, f.method, f.scheme, f.host, f.port, f.path, f.http_version,
                 f.status, f.req_len, f.resp_len, f.mime, f.duration_ms, f.in_scope,
-                f.is_websocket, f.edited, f.error, f.comment, f.highlight
+                f.is_websocket, f.edited, f.error, f.comment, f.highlight, f.reused, f.retried
             ])?;
             events.push(Event::FlowNew { flow: f });
         }
@@ -1189,7 +1457,8 @@ fn apply(c: &Connection, op: Op, events: &mut Announce) -> rusqlite::Result<()> 
             let kept = c
                 .prepare_cached(
                     "UPDATE flows SET method=?2, path=?3, http_version=?4, status=?5, req_len=?6, \
-                     resp_len=?7, mime=?8, duration_ms=?9, is_websocket=?10, edited=?11, error=?12 \
+                     resp_len=?7, mime=?8, duration_ms=?9, is_websocket=?10, edited=?11, error=?12, \
+                     reused=?13, retried=?14 \
                      WHERE id=?1 RETURNING comment, highlight, in_scope",
                 )?
                 .query_row(
@@ -1205,7 +1474,9 @@ fn apply(c: &Connection, op: Op, events: &mut Announce) -> rusqlite::Result<()> 
                         f.duration_ms,
                         f.is_websocket,
                         f.edited,
-                        f.error
+                        f.error,
+                        f.reused,
+                        f.retried
                     ],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
@@ -1286,7 +1557,8 @@ fn apply(c: &Connection, op: Op, events: &mut Announce) -> rusqlite::Result<()> 
                 let payloads = serde_json::to_string(&row.payloads).unwrap_or_default();
                 c.prepare_cached(
                     "INSERT OR REPLACE INTO attack_results(attack_id, n, payloads, flow_id, status, \
-                     resp_len, duration_ms, error) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                     resp_len, duration_ms, error, reused, retried) \
+                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
                 )?
                 .execute(params![
                     attack_id,
@@ -1296,7 +1568,9 @@ fn apply(c: &Connection, op: Op, events: &mut Announce) -> rusqlite::Result<()> 
                     row.status,
                     row.resp_len,
                     row.duration_ms,
-                    row.error
+                    row.error,
+                    row.reused,
+                    row.retried
                 ])?;
             }
         }
@@ -1304,7 +1578,7 @@ fn apply(c: &Connection, op: Op, events: &mut Announce) -> rusqlite::Result<()> 
             c.prepare_cached("UPDATE attacks SET state = ?2 WHERE id = ?1")?
                 .execute(params![attack_id, state])?;
         }
-        Op::Job(_) | Op::Nudge | Op::Shutdown => unreachable!("handled by the loop"),
+        Op::Job(_) | Op::Nudge | Op::Fence(_) | Op::Shutdown => unreachable!("handled by the loop"),
     }
     Ok(())
 }
@@ -1460,5 +1734,43 @@ mod tests {
         // A closed store takes nothing and holds nobody up.
         store.insert_flow(Flow::default());
         store.room().await;
+    }
+
+    /// A project made by an earlier version gets the columns that came later, and keeps its rows.
+    #[tokio::test]
+    async fn an_older_project_is_brought_up_to_date() {
+        let (dir, store) = filled(3).await;
+        store.close();
+        drop(store);
+        let path = dir.path().join("t.db");
+        let c = Connection::open(&path).unwrap();
+        for (table, column) in NEW_COLUMNS {
+            c.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column}"))
+                .unwrap();
+        }
+        c.execute_batch("INSERT INTO attack_results VALUES(1, 0, '[]', 1, 200, 5, 1, NULL)")
+            .unwrap();
+        drop(c);
+        for _ in 0..2 {
+            let store = Store::open(&path, Events::default()).unwrap();
+            let old = store.flow(1).await.unwrap().unwrap();
+            assert!(!old.reused && !old.retried && old.path == "/Item/0");
+            let id = store.new_flow_id();
+            store.insert_flow(Flow {
+                id,
+                reused: true,
+                retried: true,
+                ..Default::default()
+            });
+            store.write(|_, _| Ok(())).await.unwrap();
+            let new = store.flow(id).await.unwrap().unwrap();
+            assert!(new.reused && new.retried);
+            store.close();
+        }
+        let c = Connection::open(&path).unwrap();
+        let marks = c.query_row("SELECT reused, retried FROM attack_results", [], |r| {
+            Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?))
+        });
+        assert_eq!(marks.unwrap(), (false, false));
     }
 }

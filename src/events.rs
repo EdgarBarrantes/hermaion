@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, Weak};
 use serde::Serialize;
 use tokio::sync::Notify;
 
-use crate::model::{Attack, AttackResult, Flow, InterceptSummary, WsMessage};
+use crate::model::{Attack, AttackResult, Flow, InterceptSummary, Storage, WsMessage};
 
 /// Events one subscriber can leave unread, in bytes.
 pub const MAX_BEHIND: usize = 4 << 20;
@@ -38,7 +38,7 @@ pub enum Event {
         enabled: bool,
         responses: bool,
         scope_only: bool,
-        /// Rises by one with every change of the queue or the switches.
+        /// One more than in the event before, always.
         seq: u64,
         queued: usize,
         passed: u64,
@@ -56,6 +56,9 @@ pub enum Event {
     RulesChanged,
     #[serde(rename = "settings.changed")]
     SettingsChanged,
+    /// The project has become full, or is no longer.
+    #[serde(rename = "storage.changed")]
+    StorageChanged { storage: Storage },
 }
 
 fn cut(s: &mut String) {

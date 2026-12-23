@@ -23,10 +23,11 @@ const NAMES: [&str; 4] = [
 ];
 
 /// Switch off what Chrome sends on its own (updates, account sync, component and model downloads,
-/// clock and AI feature checks, a connection to the search engine kept ready): it would go
-/// through Hermes to the internet and fill the history. With them an idle Chrome 159
-/// sends nothing. The only protection among them is Safe Browsing's online lookup of the
-/// addresses visited; nothing here changes how pages are isolated or certificates are judged.
+/// clock and AI feature checks, a connection to the search engine kept ready, questions to Google
+/// about the forms of a page): the testing browser would send it through Hermes and fill the
+/// history, the UI window straight out. With them an idle Chrome 159 sends nothing. The only
+/// protection among them is Safe Browsing's online lookup of the addresses visited; nothing here
+/// changes how pages are isolated or certificates are judged.
 const QUIET: [&str; 7] = [
     "--disable-background-networking",
     "--disable-component-update",
@@ -35,7 +36,7 @@ const QUIET: [&str; 7] = [
     "--no-pings",
     "--disable-domain-reliability",
     "--disable-features=SafeBrowsingHashPrefixRealTimeLookups,AimEnabled,PreconnectToSearch,\
-     PreconnectToSearchDesktop,OptimizationHints,NetworkTimeServiceQuerying",
+     PreconnectToSearchDesktop,OptimizationHints,NetworkTimeServiceQuerying,AutofillServerCommunication",
 ];
 
 /// How long a browser is watched for an immediate failure, such as a missing display.
@@ -88,13 +89,15 @@ pub fn proxied_args(profile: &Path, proxy: SocketAddr, ca_spki: &str, url: &str)
 /// Arguments of the UI window: its own profile too, or it would join a running browser and
 /// take over that one's proxy.
 pub fn ui_args(profile: &Path, url: &str) -> Vec<OsString> {
-    vec![
+    let mut args = vec![
         flag("--user-data-dir=", profile),
         "--no-proxy-server".into(),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
-        flag("--app=", url),
-    ]
+    ];
+    args.extend(QUIET.map(Into::into));
+    args.push(flag("--app=", url));
+    args
 }
 
 /// Start it in its own process group, so Ctrl-C on Hermes does not reach it. Returns the pid

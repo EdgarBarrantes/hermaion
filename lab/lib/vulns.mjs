@@ -119,7 +119,8 @@ function staffLogin(ctx, _m, fields) {
   if (!Object.hasOwn(STAFF, username)) return json(ctx, 401, { error: 'No staff account with that username.' });
   if (STAFF[username] !== password) {
     solved(ctx, 'user-enum');
-    return json(ctx, 401, { error: 'Incorrect password for this account.' });
+    // Shorter than the other answer: length is the first thing a list of results is sorted by.
+    return json(ctx, 401, { error: 'Incorrect password.' });
   }
   const id = newId();
   state.staffSessions.set(id, { username, otp: String(randomInt(10000)).padStart(4, '0') });

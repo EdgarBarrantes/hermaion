@@ -19,7 +19,7 @@ use crate::model::{Flow, FlowDetail, WsMessage};
 use crate::store::{FlowFilter, Store, list_flows};
 
 /// Query flags accept `1`, `true` and their opposites.
-fn flag<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+pub(super) fn flag<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
     match Option::<String>::deserialize(d)?.as_deref() {
         None => Ok(None),
         Some("1" | "true" | "") => Ok(Some(true)),

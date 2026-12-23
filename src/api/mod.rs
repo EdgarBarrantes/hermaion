@@ -12,7 +12,7 @@ pub(crate) use flows::find_flows;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{StatusCode, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Json, Response};
@@ -45,7 +45,10 @@ impl ApiError {
     /// database or the disk.
     pub fn rejected(e: anyhow::Error) -> ApiError {
         let internal = |c: &(dyn std::error::Error + 'static)| {
-            c.is::<rusqlite::Error>() || c.is::<std::io::Error>()
+            c.is::<rusqlite::Error>()
+                || c.is::<std::io::Error>()
+                || c.is::<tokio::task::JoinError>()
+                || c.is::<crate::store::Closed>()
         };
         if e.chain().any(internal) {
             return e.into();
@@ -103,27 +106,41 @@ pub fn router(app: AppState) -> Router {
 
 async fn status(State(app): State<AppState>) -> ApiResult<Value> {
     let (enabled, responses, _, queued) = app.intercept.state();
+    // Counted first: that waits for the writer, which then knows the size.
+    let flows = app.store.count().await?;
     Ok(Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "project": app.project,
         "proxy_addr": app.proxy_addr.to_string(),
         "app_addr": app.app_addr.to_string(),
         "intercept": { "enabled": enabled, "responses": responses, "queued": queued },
-        "flows": app.store.count().await?,
+        "flows": flows,
+        "storage": app.store.storage(),
         "ca_sha256": app.ca.sha256,
     })))
 }
 
+#[derive(Deserialize)]
+struct InterceptQuery {
+    /// Off: every item has `message: null`.
+    #[serde(default, deserialize_with = "flows::flag")]
+    bodies: Option<bool>,
+}
+
 /// Shows up to 16 MiB of messages, which takes a moment to unpack.
-async fn intercept_state(app: AppState) -> ApiResult<InterceptState> {
-    tokio::task::spawn_blocking(move || app.intercept.state_with_queue())
+async fn intercept_state(app: AppState, q: InterceptQuery) -> ApiResult<InterceptState> {
+    let bodies = q.bodies.unwrap_or(true);
+    tokio::task::spawn_blocking(move || app.intercept.state_with_queue(bodies))
         .await
         .map(Json)
         .map_err(|e| anyhow::Error::from(e).into())
 }
 
-async fn intercept_get(State(app): State<AppState>) -> ApiResult<InterceptState> {
-    intercept_state(app).await
+async fn intercept_get(
+    State(app): State<AppState>,
+    Query(q): Query<InterceptQuery>,
+) -> ApiResult<InterceptState> {
+    intercept_state(app, q).await
 }
 
 async fn intercept_item(
@@ -146,11 +163,12 @@ struct InterceptPut {
 
 async fn intercept_put(
     State(app): State<AppState>,
+    Query(q): Query<InterceptQuery>,
     Json(p): Json<InterceptPut>,
 ) -> ApiResult<InterceptState> {
     app.intercept
         .configure(p.enabled, p.responses, p.scope_only);
-    intercept_state(app).await
+    intercept_state(app, q).await
 }
 
 #[derive(Deserialize, Default)]

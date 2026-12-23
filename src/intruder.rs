@@ -471,6 +471,8 @@ fn record(
         resp_len: flow.resp_len,
         duration_ms: flow.duration_ms,
         error: flow.error.clone(),
+        reused: flow.reused,
+        retried: flow.retried,
     };
     let bytes = result.request.len() + ex.head.len() + ex.body.len();
     let id = flow.id;

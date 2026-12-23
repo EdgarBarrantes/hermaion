@@ -29,6 +29,7 @@ hermes/
     intercept.rs        the queue of held messages
     app.rs, lib.rs      shared state and start up (a lib, so tests run Hermes in process)
     exchange.rs         one request and response: recording, rules, intercept
+    budget.rs           the memory bodies share while they are recorded
     model.rs, codec.rs, events.rs
     store.rs            SQLite (rusqlite, bundled), one file per project
     scope.rs            scope rules
@@ -159,7 +160,10 @@ What the proxy changes on its own, and nothing else:
 
 In a CONNECT tunnel TLS is intercepted; a payload that starts like an HTTP request (browsers do
 this for `ws://`) is handled as HTTP; anything else is relayed untouched and not recorded. A
-client that rejects the certificate leaves a `CONNECT` flow with the error.
+client that rejects the certificate (a TLS alert `unknown_ca`, `bad_certificate` or
+`certificate_unknown`) leaves a `CONNECT` flow whose `error` asks whether the Hermes CA is trusted.
+Any other handshake failure leaves one with the plain reason, and a client that just closes the
+connection before its first request, as browsers do with spare ones, leaves nothing.
 
 ## Types
 
@@ -181,6 +185,9 @@ type Flow = {
   error: string | null;  // connect/TLS/timeout error text; a text starting with "note: " is no
                          // failure: the exchange completed (status is set) and this is worth knowing
   comment: string; highlight: string | null;  // highlight: red|orange|yellow|green|blue|purple
+  reused: boolean;       // of a send: answered on a connection that had carried an earlier request
+  retried: boolean;      // of a send: sent twice, as a kept connection was dead (the server may have
+                         // seen it twice). Both are false for the proxy's flows and for old ones
 };
 
 type FlowDetail = Flow & {
@@ -202,7 +209,7 @@ type WsMessage = { id: number; flow_id: number; ts: number; dir: "out" | "in";
 type InterceptItem = { id: number; flow_id: number; kind: "request" | "response";
                        summary: Flow; message: Message };
 type InterceptState = { enabled: boolean; responses: boolean; scope_only: boolean;
-                        seq: number;    // rises by one with every change, see Events
+                        seq: number;    // number of the last event in here, see Events
                         queued: number; // held now
                         passed: number; // let through because the queue was full, since switched on
                         queue: (InterceptItem | InterceptItem & { message: null })[] };  // oldest first
@@ -222,7 +229,12 @@ type Attack = { id: number; name: string; state: "running" | "paused" | "done" |
                 mode: "sniper" | "battering_ram" | "pitchfork" | "cluster_bomb";
                 target: Target; total: number; sent: number; created: number };
 type AttackResult = { n: number; payloads: string[]; flow_id: number; status: number | null;
-                      resp_len: number | null; duration_ms: number | null; error: string | null };
+                      resp_len: number | null; duration_ms: number | null; error: string | null;
+                      reused: boolean; retried: boolean };   // as in Flow
+
+type Storage = { used_bytes: number;    // in use in the project's database file
+                 limit_bytes: number;   // the setting max_project_mb; 0 = no limit
+                 full: boolean };       // bodies are not stored now, see "A full project"
 ```
 
 ### Scope rules
@@ -270,16 +282,16 @@ All under `/api`, JSON in and out, errors as `{ "error": "text" }` with a 4xx/5x
 
 | Method and path | Body or query | Returns |
 |---|---|---|
-| GET `/status` | | `{ version, project, proxy_addr, app_addr, intercept: {enabled, responses, queued}, flows, ca_sha256 }` |
+| GET `/status` | | `{ version, project, proxy_addr, app_addr, intercept: {enabled, responses, queued}, flows, storage: Storage, ca_sha256 }` |
 | GET `/flows` | `limit` (default 200, max 1000), `before_id`, `after_id`, `q`, `scope_only`, `source`, `method`, `status` (`200`, `4xx`), `host`, `mime`, `search_bodies` | `{ flows: Flow[], total }` newest first |
 | GET `/flows/{id}` | `decode` | `FlowDetail` |
 | PATCH `/flows/{id}` | `{ comment?, highlight? }` | `Flow` |
-| DELETE `/flows` | `ids` (optional list; none = all) | `{ deleted }` |
+| DELETE `/flows` | `ids` (optional list; none = all) | `{ deleted }`: how many were in the database |
 | GET `/flows/{id}/ws` | `after_id`, `limit` (default 500, max 5000) | `{ messages: WsMessage[], more: boolean }` in id order |
 | GET `/sitemap` | `scope_only` | `{ hosts: [{ scheme, host, port, in_scope, count, paths: [{ path, methods, count, last_status, last_flow_id }] }] }` |
-| GET `/intercept` | | `InterceptState` |
+| GET `/intercept` | `bodies` (default 1; 0 = every `message` is `null`) | `InterceptState` |
 | GET `/intercept/{id}` | | `InterceptItem`, always with its message; 404 when no longer held |
-| PUT `/intercept` | `{ enabled?, responses?, scope_only? }` | same as GET |
+| PUT `/intercept` | `{ enabled?, responses?, scope_only? }`; `bodies` in the query as for GET | same as GET |
 | POST `/intercept/{id}/forward` | `{ raw_b64? }` (edited message, sent exactly as given: the UI has already fixed `Content-Length` and removed `Content-Encoding` if it edited a decoded body; absent = as is) | `{ ok }` |
 | POST `/intercept/{id}/drop` | | `{ ok }` |
 | POST `/intercept/forward_all` | | `{ forwarded }` |
@@ -295,7 +307,7 @@ All under `/api`, JSON in and out, errors as `{ "error": "text" }` with a 4xx/5x
 | DELETE `/intruder/attacks/{id}` | | `{ ok }` |
 | GET `/ca.pem`, `/ca.der` | | the root certificate (never the key) |
 | POST `/browser/launch` | `{ url? }` | `{ ok, pid }` Chrome with its own profile, the proxy set, the CA trusted for that profile only |
-| GET, PUT `/settings` | `{ upstream_proxy, verify_upstream_tls, max_body_mb, intercept_skip_mime: string[], max_proxy_connections (1-65536, default 512), client_idle_timeout_s (120), head_timeout_s (30), connect_timeout_s (15), response_timeout_s (120), body_idle_timeout_s (300) }` (the five timeouts are in seconds, 0 = no limit, see "Timeouts") | same |
+| GET, PUT `/settings` | `{ upstream_proxy, verify_upstream_tls, max_body_mb (0-512, default 10), record_memory_mb (1-65536, default 256), max_project_mb (default 4096, 0 = no limit), intercept_skip_mime: string[], max_proxy_connections (1-65536, default 512), client_idle_timeout_s (120), head_timeout_s (30), connect_timeout_s (15), response_timeout_s (120), body_idle_timeout_s (300) }` (the five timeouts are in seconds, 0 = no limit, see "Timeouts") | same |
 
 Intruder template: positions are given in one of two ways.
 
@@ -318,7 +330,8 @@ exactly one payload set; the other two take one per position. Payloads go in raw
 
 "Update Content-Length" replaces the value of the first `Content-Length` header, adds one when
 there is a body (or the method is POST/PUT/PATCH) and none exists, and never touches a request
-that has `Transfer-Encoding`. Nothing else in the request changes.
+that has `Transfer-Encoding`, nor one whose first `Content-Length` is folded over several lines.
+Nothing else in the request changes.
 
 Attacks store at most 1 MB of each response body. The `ts` of an attack's flow is when that request
 was started.
@@ -326,7 +339,8 @@ was started.
 Connections of an attack: kept open and used for several requests (at most `concurrency` of them),
 but only between requests and responses that can be framed in one way; anything ambiguous gets a
 connection of its own. A kept connection that turns out to be dead before any answer is replaced and
-that request sent again, so a server may see it twice. `new_connection_per_request: true` opens
+that request sent again, so a server may see it twice (`retried` on the result and its flow; `reused`
+when the answer came over a kept connection). `new_connection_per_request: true` opens
 one for every request and never repeats one: for request smuggling and other work on how a server
 treats connections, and for limits per connection. `/send` and MCP `send_request` always open their own.
 
@@ -361,7 +375,8 @@ Details of the history, intercept and settings routes:
 - Flags in queries take `1`/`0` or `true`/`false`. `DELETE /flows` takes `?ids=1,2` or
   `{ "ids": [1,2] }`.
 - `GET /intercept` includes messages, oldest first, until 16 MiB have been shown; the items after
-  that have `message: null` and are read with `GET /intercept/{id}`. A forwarded `raw_b64` equal to the shown
+  that (with `bodies=0`: all) have `message: null` and are read with `GET /intercept/{id}`. A client
+  that shows a list and opens one message at a time should use `bodies=0`. A forwarded `raw_b64` equal to the shown
   message means "as is". An edited one is sent exactly as given (rule 5): the backend does not
   touch `Content-Length`, `Content-Encoding`, line endings or a missing blank line. The UI has
   already made those changes where the user asked for them. Not held: mimes in `intercept_skip_mime` (requests are judged by
@@ -376,12 +391,23 @@ Details of the history, intercept and settings routes:
 - `/flows/{id}/ws` ends an answer early once it holds 16 MiB of payload, so a short page is not
   the last one: go on while `more` is true, with `after_id` = the last id received. One message in
   full: `after_id=<its id - 1>&limit=1`.
-- Texts of a `Flow` (method, host, path, mime, error, comment) are cut to 4096 bytes in `/flows` and in
-  events, and then end in `…`. `/flows/{id}` has them whole.
+- Texts of a `Flow` (method, host, path, mime, error, comment) are cut to 4096 bytes in `/flows`, in
+  events and in every `summary` of `GET /intercept`, and then end in `…`. `/flows/{id}` and
+  `/intercept/{id}` have them whole.
 - Reads show everything recorded before them, unless the disk is more than 250 ms behind: then
   they show what is there and events bring the rest. `/flows/{id}` waits when the flow is not
-  complete yet. Comments, highlights, rules and settings are written ahead of queued traffic;
-  `DELETE /flows` and `PUT /scope` act on it too, so they wait for it (seconds at most).
+  complete yet. Comments, highlights, rules and settings are written ahead of queued traffic.
+  `DELETE /flows` and `PUT /scope` too: they change what is on disk at once, and what is still queued
+  on its way in, so the result is as if they had waited. A flow that was queued when the history was
+  cleared never appears, and is not in the count `deleted`.
+- **A full project.** When storing a body would take the database over `max_project_mb`, that body
+  and all after it are left out: the message has its head, `truncated: true` and no body
+  (`Flow.resp_len` is still the true length), WebSocket messages have `stored: 0`. Flows, heads and
+  everything else are stored, and the proxy is not affected. Bodies are stored again once a
+  twentieth of the limit has been freed (delete flows) or the setting was changed; those left out do
+  not come back. `storage` in `/status` and the event `storage.changed` tell. The size is that of the
+  pages in use; the file itself does not shrink after a deletion, its free pages are used again. The
+  write-ahead log beside it (usually up to 64 MiB) is not counted.
 
 ## Events
 
@@ -398,6 +424,7 @@ Details of the history, intercept and settings routes:
   removed: number[] }
 { type: "intruder.progress"; attack: Attack; result: AttackResult | null }
 { type: "scope.changed" | "rules.changed" | "settings.changed" }
+{ type: "storage.changed"; storage: Storage }     // the project became full, or is no longer
 ```
 
 Events are flushed at most every 50 ms (sooner when 1 MiB is waiting), updates to one flow
@@ -417,21 +444,49 @@ events that arrive meanwhile after what was fetched, skipping ids already there.
 order: messages after a `ws.more` must not be appended before that fetch, or there is a gap.
 
 **`intercept.changed`** is one step, not the queue: at most one item in `added`, the ids that left in
-`removed`. Applying it to an `InterceptState` with `seq` S:
+`removed`. Every one of these events has a `seq` one higher than the one before it, whatever it says:
+also when only a switch or `passed` changed (`added: null`, `removed: []`). `seq` in an
+`InterceptState` is that of the last event it includes. So a client that holds a state with `seq` S
+does this with an event, and needs no other rule:
 
-- event `seq` = S + 1: add `added` at the end, take out `removed`, copy the other fields.
-- event `seq` = S: only `passed` moved, copy it.
-- event `seq` < S: already in the state, ignore it.
-- event `seq` > S + 1: a step is missing, load `GET /intercept`.
+1. `seq` <= S: it is in the state already. Ignore it.
+2. `seq` = S + 1: put `added`, when not null, at the end of `queue`; take the ids in `removed` out;
+   copy `enabled`, `responses`, `scope_only`, `seq`, `queued` and `passed`.
+3. `seq` > S + 1: a step is missing. Load the state again, see below; do not apply the event.
 
-Steps that arrive while `GET /intercept` runs are kept and applied to its answer by the same rules.
-The message of an added item comes from `GET /intercept/{id}` when it is opened.
+Loading the state, at the start and in case 3:
+
+1. Have the event socket open first. A state read before that can miss a step without a trace.
+2. From now on keep the events instead of applying them, the one that led here included.
+3. Get `GET /intercept?bodies=0` and replace the whole state with the answer.
+4. Apply the kept events in order by the three rules above. One of them may ask for another load.
+
+`PUT /intercept` answers with a state too. Take it only when its `seq` is not below S; the
+event of the change comes anyway, so ignoring the answer is fine.
+
+**`seq` starts over when Hermes restarts**, and so do the ids of held items. When the socket closes, for
+whatever reason, forget the state and its `seq`, reconnect and load as at the start: a number
+from the old connection must never be compared with one from the new.
+
+An added item has no `message`; it comes from `GET /intercept/{id}` when it is opened (404: it has left
+the queue). `tests/events.rs` has a client that follows exactly these rules, checked against random
+steps with lost events and late answers.
 
 **Falling behind.** A subscriber is disconnected when more than 4 MiB of events wait for it (close code
 4008, reason "events were lost: reload") or when it does not accept an event for 5 s (the connection
-is cut, no close frame can reach it). It should reconnect and reload everything it shows. At
-most 32 subscribers are connected; the next one gets a 503. A subscriber may send messages of up to
-4 KiB; they are ignored.
+is cut, no close frame can reach it). It should reconnect and reload everything it shows. A
+subscriber may send messages of up to 4 KiB; they are ignored.
+
+**Too many.** At most 32 subscribers are connected. The next one is accepted and closed at once with
+code 4009, reason "too many subscribers", because a page cannot see the status of a refused handshake.
+It should say so (another tab or window has to be closed) and try again slowly, not at once. It got
+no events; no state is lost by it.
+
+| Close code | Meaning | What to do |
+|---|---|---|
+| 4008 | the subscriber was too slow, events were lost | reconnect now, reload everything |
+| 4009 | 32 subscribers are connected already | tell the user, retry after some seconds |
+| any other, or none | Hermes stopped, or the connection broke | reconnect with a growing delay, reload everything |
 
 ## Limits
 
@@ -446,10 +501,14 @@ always relayed whole; only the record is cut, and says so.
 | One WebSocket message | 1 MiB recorded | the rest is counted: `stored` < `len` |
 | One WebSocket connection | 64 MiB recorded (each message counts 128 bytes extra), or 1 GiB inflated | a `notice` message, nothing more is recorded, relayed as before; at the end a second `notice` with the bytes not recorded |
 | Compressed WebSocket messages recorded at more than 32 times their wire size | 1 GiB of excess, all connections since the start | such a message is recorded up to 32 times its wire size |
+| Bodies on their way through the proxy, all exchanges together | `record_memory_mb` (256 MiB) | the newest exchange that holds more than 64 KiB stops recording: `truncated`, at most 64 KiB or what it had, `error` starts with `note: not recorded whole`. An eighth is kept for bodies up to 64 KiB. Bodies held for Intercept or a body rule are not in it |
+| A project on disk | `max_project_mb` (4 GiB) | bodies are left out, see "A full project" |
 | Held messages | 500, or 64 MiB (a single larger one is held) | new ones pass as if intercept were off; `passed` counts them |
 | Messages in `GET /intercept` | 16 MiB shown | `message: null` |
+| Texts of a flow in lists, events and `summary` in `GET /intercept` | 4096 bytes each | cut, ending in `…` |
 | Payload in `GET /flows/{id}/ws` | 16 MiB per answer | `more: true` |
 | Events waiting for one subscriber | 4 MiB, 5 s | disconnected |
+| Event subscribers | 32 | closed with code 4009 |
 
 ## Framing, timeouts and Hermes' own answers
 
@@ -550,6 +609,9 @@ instance for clients that only speak stdio. Tools (thin wrappers over the same f
 `intercept_status`, `intercept_set`, `intercept_forward`, `intercept_drop`,
 `intruder_start` (scope enforced), `intruder_results`, `intruder_stop`, `encode_decode`
 (url, base64, hex, html, jwt decode, hashes), `list_ws_messages`.
+
+An error inside Hermes is told to a model as such, with what it can do (try once more, then tell the
+user); the detail is in the log only, as with REST.
 
 Tool results are compact text or JSON sized for a model's context: bodies cut at a stated limit
 with the full length given, never megabytes.

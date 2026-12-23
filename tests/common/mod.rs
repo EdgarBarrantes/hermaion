@@ -239,7 +239,7 @@ async fn sse() -> impl IntoResponse {
         match n {
             0 => Some((Ok::<_, Infallible>(Bytes::from("data: one\n\n")), 1)),
             1 => {
-                tokio::time::sleep(Duration::from_millis(1500)).await;
+                tokio::time::sleep(Duration::from_millis(3000)).await;
                 Some((Ok(Bytes::from("data: two\n\n")), 2))
             }
             _ => None,
@@ -374,4 +374,30 @@ pub async fn roundtrip(to: SocketAddr, request: &str) -> String {
         .expect("no end of response")
         .unwrap();
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Keeps connections open, but the first one dies on its second request, after reading it.
+pub async fn dies_once_upstream() -> SocketAddr {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        for limit in [1, usize::MAX] {
+            let (mut c, _) = l.accept().await.unwrap();
+            let (mut head, mut answered) = (Vec::new(), 0);
+            while let Ok(b) = c.read_u8().await {
+                head.push(b);
+                if !head.ends_with(b"\r\n\r\n") {
+                    continue;
+                }
+                head.clear();
+                if answered == limit {
+                    break;
+                }
+                answered += 1;
+                let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+                c.write_all(ok).await.unwrap();
+            }
+        }
+    });
+    addr
 }

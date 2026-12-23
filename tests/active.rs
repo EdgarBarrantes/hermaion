@@ -749,7 +749,7 @@ async fn browser_arguments() {
             "--disable-domain-reliability",
             "--disable-features=SafeBrowsingHashPrefixRealTimeLookups,AimEnabled,\
              PreconnectToSearch,PreconnectToSearchDesktop,OptimizationHints,\
-             NetworkTimeServiceQuerying",
+             NetworkTimeServiceQuerying,AutofillServerCommunication",
             "https://lab/",
         ]
     );
@@ -758,6 +758,13 @@ async fn browser_arguments() {
     let ui = text(hermes::browser::ui_args(dir, "http://127.0.0.1:1/"));
     assert!(ui.contains(&"--app=http://127.0.0.1:1/".to_string()));
     assert!(ui.contains(&"--no-proxy-server".to_string()));
+    // Nothing between that window and the internet: it needs them even more.
+    let quiet = |args: &[String]| {
+        let own = |a: &&String| a.starts_with("--disable") || *a == "--no-pings";
+        args.iter().filter(own).cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(quiet(&ui).len(), 7);
+    assert_eq!(quiet(&ui), quiet(&args));
     assert!(!ui.iter().any(|a| a.starts_with("--proxy-server")));
 
     // What the user can do something about is told, not hidden as an internal error.
@@ -843,12 +850,31 @@ async fn attacks_reuse_connections_unless_told_not_to() {
     assert_eq!(r["attack"]["sent"], 40);
     let n = since();
     assert!((1..=2).contains(&n), "{n} connections");
+    let reused = |r: &Value| -> Vec<bool> {
+        let list = r["results"].as_array().unwrap();
+        list.iter()
+            .map(|x| x["reused"].as_bool().unwrap())
+            .collect()
+    };
+    // All but the first on each connection, and the flow of a result says the same.
+    let marks = reused(&r);
+    assert_eq!(marks.iter().filter(|x| !**x).count(), n);
+    for (i, mark) in marks.iter().enumerate() {
+        let flow = env
+            .get(&format!("/flows/{}", r["results"][i]["flow_id"]))
+            .await;
+        assert_eq!(
+            (&flow["reused"], &flow["retried"]),
+            (&json!(mark), &json!(false))
+        );
+    }
 
     let mut spec = numbers(up, 40, 2);
     spec["new_connection_per_request"] = json!(true);
     let id = env.post("/intruder/attacks", spec).await["id"].clone();
-    finished(&env, id.as_u64().unwrap()).await;
+    let r = finished(&env, id.as_u64().unwrap()).await;
     assert_eq!(since(), 40);
+    assert_eq!(reused(&r), [false; 40]);
 
     for _ in 0..3 {
         let raw = b64("GET /r HTTP/1.1\r\nHost: x\r\n\r\n");
@@ -859,6 +885,33 @@ async fn attacks_reuse_connections_unless_told_not_to() {
         .await;
     }
     assert_eq!(since(), 3, "a repeater send never shares a connection");
+}
+
+/// A request that was sent twice is marked, as the server may have acted on both.
+#[tokio::test]
+async fn a_retried_request_is_marked() {
+    let env = start().await;
+    let up = dies_once_upstream().await;
+    let id = env.post("/intruder/attacks", numbers(up, 3, 1)).await["id"]
+        .as_u64()
+        .unwrap();
+    let r = finished(&env, id).await;
+    let marks: Vec<_> = (0..3)
+        .map(|i| {
+            (
+                r["results"][i]["reused"] == true,
+                r["results"][i]["retried"] == true,
+            )
+        })
+        .collect();
+    assert_eq!(marks, [(false, false), (false, true), (true, false)]);
+    let flow = env
+        .get(&format!("/flows/{}", r["results"][1]["flow_id"]))
+        .await;
+    assert_eq!(
+        (&flow["reused"], &flow["retried"]),
+        (&json!(false), &json!(true))
+    );
 }
 
 #[tokio::test]
