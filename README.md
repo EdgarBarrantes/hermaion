@@ -81,7 +81,8 @@ in `~/.local`, and two entries in the applications menu. It runs on Ubuntu 22.04
 and anything newer.
 
 You also want [Chrome or Chromium](https://www.google.com/chrome/), for the windows Hermaion opens, and
-[Node.js](https://nodejs.org) 24 or newer, for the practice lab.
+[Node.js](https://nodejs.org) 24 or newer, for the practice lab and for extensions in JavaScript.
+Extensions in Python need Python 3.
 
 To remove it, run the same command with `| sh -s -- --uninstall` at the end. Your projects stay.
 
@@ -147,7 +148,8 @@ Each of the ten lessons has:
 No earlier security knowledge is needed. It helps to know roughly what a web request is. The lab
 remembers what you solved until you stop it.
 
-**With a tutor.** Open Claude Code in this folder and ask it to "teach me the OWASP Top 10". It uses
+**With a tutor.** Get a copy of this project (`git clone https://github.com/EdgarBarrantes/hermaion`), open
+Claude Code in its folder and ask it to "teach me the OWASP Top 10". It uses
 the `hermaion-tutor` skill: it gives hints one at a time and asks you to explain, and does not hand you
 the answers. With another assistant, point it to
 [.claude/skills/hermaion-tutor/SKILL.md](.claude/skills/hermaion-tutor/SKILL.md). To let it see what you
