@@ -25,8 +25,8 @@
   requests are tidied up before they are sent.
 - **Built to learn on.** It ships with a practice lab of 24 vulnerable exercises, each with a
   flag to capture.
-- **Works with AI assistants.** Claude Code, or any MCP client, can read your history and send
-  requests, but only inside the scope you set.
+- **Works with AI assistants.** Claude Code, Codex, Pi, or any MCP client, can read your history
+  and send requests, but only inside the scope you set.
 - **Private.** Everything listens on localhost unless you open the proxy to other machines
   yourself. No account, no telemetry, no cloud.
 
