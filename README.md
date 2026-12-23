@@ -15,7 +15,7 @@
 
 <p align="center"><img src="docs/img/intruder.png" alt="The Intruder screen with marked payload positions" width="860"></p>
 
-**[Try the first exercise in your browser](https://edgarbarrantes.github.io/hermaion/)**, without installing anything.
+**[Try three exercises in your browser](https://edgarbarrantes.github.io/hermaion/)**, without installing anything.
 
 ## Why Hermaion
 

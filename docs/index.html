@@ -33,51 +33,100 @@
 
 <main id="main">
 <section class="hero wrap">
-  <h1><span class="out">Catch a request.</span> <span class="held">Change it.</span> <span class="in">See what comes back.</span></h1>
+  <h1><span class="b-out">Catch a request.</span> <span class="b-held">Change it.</span> <span class="b-in">See what comes back.</span></h1>
   <div class="pitch">
     <p>Hermaion shows you what your browser really sends, and lets you change it. It comes with a practice shop full of holes and a course on finding them. Free, for Linux, all on your own computer.</p>
-    <a class="btn primary" href="#install">Install Hermaion</a>
+    <p class="go"><a class="btn primary" href="#exercise-1">Try it on this page</a> <a class="btn" href="#install">Skip to the install</a></p>
   </div>
 </section>
 
-<section class="wrap" aria-labelledby="try">
-  <div class="try">
-    <h2 id="try">Try it here: get in as admin, without the password</h2>
-    <p>Someone just tried to log in to the practice shop, and Hermaion is holding their request. In its last line, change <code>alice</code> to <code>admin'--</code> and forward it.</p>
+<section class="wrap" id="tour" aria-labelledby="try">
+  <div class="tourhead">
+    <h2 id="try">Three holes to find, right here</h2>
+    <nav class="rounds" aria-label="Exercises">
+      <a href="#exercise-1" aria-current="step"><b>1</b> Intercept<span class="sr" data-state></span></a>
+      <a href="#exercise-2"><b>2</b> Repeater<span class="sr" data-state></span></a>
+      <a href="#exercise-3"><b>3</b> Intruder<span class="sr" data-state></span></a>
+    </nav>
   </div>
-  <div class="wire" id="demo">
-    <div class="pane browser">
-      <h3>The shop</h3>
-      <div class="shop">
-        <label>Username <input id="user" value="alice" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="40"></label>
-        <label>Password <input id="pass" value="guess" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="40"></label>
-        <button class="btn" id="login" type="button">Log in again</button>
+
+  <div class="round" id="exercise-1">
+    <div class="task"><h3>Get in as admin, without the password</h3>
+    <p>Someone just tried to log in to the shop, and Hermaion is holding their request. In its last line, change <code>alice</code> to <code>admin'--</code> and forward it.</p></div>
+    <div class="wire" id="demo">
+      <div class="pane">
+        <h4>The shop</h4>
+        <div class="shop">
+          <label>Username <input id="user" value="alice" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="40"></label>
+          <label>Password <input id="pass" value="guess" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="40"></label>
+          <button class="btn" id="login" type="button">Log in again</button>
+        </div>
       </div>
-    </div>
-    <div class="pane hold" id="hold">
-      <h3><span id="holdTitle">Held by Hermaion</span></h3>
-      <label class="sr" for="request">The held request. You can edit it.</label>
-      <textarea id="request" rows="7" spellcheck="false" autocapitalize="none" autocomplete="off">POST /login HTTP/1.1
+      <div class="pane mid">
+        <h4 id="holdTitle">Held by Hermaion</h4>
+        <label class="sr" for="request">The held request. You can edit it.</label>
+        <textarea id="request" rows="7" spellcheck="false" autocapitalize="none" autocomplete="off">POST /login HTTP/1.1
 Host: shop.lab
 Content-Type: application/x-www-form-urlencoded
 
 username=alice&amp;password=guess</textarea>
-      <div class="acts">
-        <button class="btn heldb" id="forward" type="button">Forward</button>
-        <button class="btn plain" id="help" type="button">Change it for me</button>
+        <div class="acts"><button class="btn heldb" id="forward" type="button">Forward</button><button class="btn plain" id="help" type="button">Change it for me</button></div>
       </div>
-    </div>
-    <div class="pane back" id="back">
-      <h3>What came back</h3>
-      <div id="answer" role="status"><p class="dim">Nothing yet. The shop is still waiting for the request.</p></div>
+      <div class="pane back"><h4>What came back</h4><div class="answer" id="answer" role="status"><p class="dim">Nothing yet. The shop is still waiting for the request.</p></div></div>
     </div>
   </div>
-  <p class="note">This is an imitation that runs inside the page: nothing is sent anywhere. The real one works on real traffic.</p>
+
+  <div class="round" id="exercise-2" hidden>
+    <div class="task"><h3>Read an order that is not yours</h3>
+    <p>You are logged in as alice, and your order is number 1002. Repeater sends a request again, as often as you like. Ask for the order before yours.</p></div>
+    <div class="wire" id="demo2">
+      <div class="pane"><h4>The shop</h4><div class="shop"><p>Signed in as <b>alice</b></p><p>Your orders:</p><p><code>No. 1002</code></p><p class="dim">A Brass Lantern</p></div></div>
+      <div class="pane mid">
+        <h4>Repeater</h4>
+        <label class="sr" for="request2">The request to send. You can edit it.</label>
+        <textarea id="request2" rows="7" spellcheck="false" autocapitalize="none" autocomplete="off">GET /api/orders/1002 HTTP/1.1
+Host: shop.lab
+Cookie: session=alice-7f3a
+Accept: application/json
+</textarea>
+        <div class="acts"><button class="btn heldb" id="send2" type="button">Send</button><button class="btn plain" id="help2" type="button">Change it for me</button></div>
+      </div>
+      <div class="pane back"><h4>What came back</h4><div class="answer" id="answer2" role="status"><p class="dim">Send the request as it is first, to see what your own order looks like.</p></div></div>
+    </div>
+  </div>
+
+  <div class="round" id="exercise-3" hidden>
+    <div class="task"><h3>Guess a password, ten at a time</h3>
+    <p>The staff login never says "too many tries". Intruder sends the request once for each word in your list. Start it, then pick the answer that is not like the others.</p></div>
+    <div class="wire" id="demo3">
+      <div class="pane"><h4><label for="words">Words to try</label></h4><textarea id="words" rows="10" spellcheck="false" autocapitalize="none" autocomplete="off">123456
+password
+qwerty
+letmein
+welcome
+lantern
+lantern1
+candle
+admin
+shopshop</textarea></div>
+      <div class="pane mid">
+        <h4>Intruder</h4>
+        <pre class="template" tabindex="0" aria-label="The request, with the place that changes marked">POST /staff/login HTTP/1.1
+Host: shop.lab
+Content-Type: application/x-www-form-urlencoded
+
+username=morgan&amp;password=<mark>word</mark></pre>
+        <div class="acts"><button class="btn heldb" id="attack" type="button">Start the attack</button></div>
+      </div>
+      <div class="pane back"><h4>What came back</h4><div class="answer" id="answer3" role="status"><p class="dim">Nothing yet. Each word will get a line here.</p></div></div>
+    </div>
+  </div>
+  <p class="note">An imitation that runs inside this page: nothing is sent anywhere. The real one works on real traffic.</p>
 </section>
 
 <section class="wrap split" id="install" aria-labelledby="install-h">
   <div>
-    <h2 id="install-h">Then do it for real</h2>
+    <h2 id="install-h">25 more are waiting in the lab</h2>
     <p>Two lines in a terminal. The first installs Hermaion for you alone, without root. The second opens everything: the app, the practice shop, and a browser that is already set up.</p>
   </div>
   <div class="steps">
@@ -91,13 +140,13 @@ username=alice&amp;password=guess</textarea>
   <h2 id="tools">The app tells you what to do next</h2>
   <p class="lead">Tools like this usually open on an empty table. Hermaion opens on five first steps, and every screen says what it is for.</p>
   <div class="shots">
-    <figure class="wide"><a href="img/start.png"><img src="img/start.png" width="1280" height="800" alt="The Start screen, with five first steps to tick off" loading="lazy"></a><figcaption><b>Start.</b> By the third step you have found your first security hole.</figcaption></figure>
-    <figure><a href="img/history.png"><img src="img/history.png" width="1280" height="800" alt="The History screen: a list of requests, with one request and its response below" loading="lazy"></a><figcaption><b>History.</b> Every request your browser made, and the answer it got.</figcaption></figure>
-    <figure><a href="img/intruder.png"><img src="img/intruder.png" width="1280" height="800" alt="The Intruder screen with a marked position in a request" loading="lazy"></a><figcaption><b>Intruder.</b> Mark a value, and try thousands in its place.</figcaption></figure>
+    <figure class="wide"><a href="img/start.png"><img src="site/start-720.webp" srcset="site/start-720.webp 720w, site/start.webp 1280w" sizes="(max-width: 1220px) calc(100vw - 40px), 1180px" width="1280" height="800" alt="The Start screen, with five first steps to tick off" loading="lazy"></a><figcaption><b>Start.</b> By the third step you have found your first security hole.</figcaption></figure>
+    <figure><a href="img/history.png"><img src="site/history-720.webp" srcset="site/history-720.webp 720w, site/history.webp 1280w" sizes="(max-width: 640px) calc(100vw - 40px), 580px" width="1280" height="800" alt="The History screen: a list of requests, with one request and its response below" loading="lazy"></a><figcaption><b>History.</b> Every request your browser made, and the answer it got.</figcaption></figure>
+    <figure><a href="img/intruder.png"><img src="site/intruder-720.webp" srcset="site/intruder-720.webp 720w, site/intruder.webp 1280w" sizes="(max-width: 640px) calc(100vw - 40px), 580px" width="1280" height="800" alt="The Intruder screen with a marked position in a request" loading="lazy"></a><figcaption><b>Intruder.</b> Mark a value, and try thousands in its place.</figcaption></figure>
   </div>
 </section>
 
-<section class="wrap" id="course" aria-labelledby="course-h">
+<section class="block b-out" id="course" aria-labelledby="course-h"><div class="wrap">
   <h2 id="course-h">Ten lessons, one for each of the OWASP Top 10</h2>
   <p class="lead">The ten most serious kinds of security problems in web applications, in the 2025 edition. Each lesson explains one, has you exploit it, and shows how to repair it. The shop has 28 exercises, and every one hides a flag.</p>
   <ol class="lessons">
@@ -112,7 +161,7 @@ username=alice&amp;password=guess</textarea>
     <li><span>A09</span>Security Logging and Alerting Failures</li>
     <li><span>A10</span>Mishandling of Exceptional Conditions</li>
   </ol>
-</section>
+</div></section>
 
 <section class="wrap split" id="extensions" aria-labelledby="ext-h">
   <div>
@@ -128,18 +177,18 @@ export function flow(flow) {
     flow.flag('mentions a password', 'red');
   }
 }</code></pre>
-    <aside>
+    <aside class="b-held">
       <svg viewBox="0 0 48 24" width="64" height="32" aria-hidden="true"><path d="M2 12C10 2 38 2 46 12 38 22 10 22 2 12Z"/><g id="eye"><circle cx="24" cy="12" r="6.5"/><circle class="pupil" cx="24" cy="12" r="2.5"/></g></svg>
       <p><b>When you send an agent to stare into the wrong site, the site stares back.</b> Extensions run without a sandbox. Stay in the lab, or on sites you are allowed to test.</p>
     </aside>
   </div>
 </section>
 
-<section class="wrap last" aria-labelledby="fit">
+<section class="block b-in last" aria-labelledby="fit"><div class="wrap">
   <h2 id="fit">Good for learning. Not a scanner.</h2>
   <p>Hermaion is for understanding attacks with your own hands. If you need automatic scans or a professional's toolbox, look at ZAP or Burp Suite: the <a href="https://github.com/EdgarBarrantes/hermaion#how-it-compares">comparison</a> says which tool is good at what.</p>
-  <a class="btn primary" href="#install">Install Hermaion</a>
-</section>
+  <a class="btn dark" href="#install">Install Hermaion</a>
+</div></section>
 </main>
 
 <footer class="wrap">
