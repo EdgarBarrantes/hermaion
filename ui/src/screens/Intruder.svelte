@@ -1,14 +1,15 @@
 <script lang="ts">
   import { duration, size, statusClass } from '../lib/format';
-  import { clearMarkers, countLines, MARK, parsePositions, setsNeeded, SortedResults, usesOneSet, type ResultKey, type Transform } from '../lib/intruder';
+  import { countLines, setsNeeded, SortedResults, usesOneSet, type ResultKey, type Transform } from '../lib/intruder';
   import type { AttackMode, Scheme } from '../lib/types';
   import { CHUNKS_MISSING, chunksMissing, defaultPort, fromEditable } from '../lib/http';
   import CodeEditor from '../components/CodeEditor.svelte';
   import FlowPair from '../components/FlowPair.svelte';
   import Split from '../components/Split.svelte';
   import VirtualList from '../components/VirtualList.svelte';
-  import { app, ask, openMenu } from '../state/app.svelte';
-  import { act, intr, limits, loadAttacks, numbers, plannedCount, removeAttack, results, select, setAt, setTargetHost, showPage, startAttack } from '../state/intruder.svelte';
+  import { app, ask, openMenu, toast } from '../state/app.svelte';
+  import { act, intr, limits, loadAttacks, loadSetup, numbers, plannedCount, removeAttack, repeatAttack, results, select, setAt, setTargetHost, showPage, startAttack, targetKey } from '../state/intruder.svelte';
+  import type { Position } from '../lib/positions';
   import { sendToRepeater } from '../state/repeater.svelte';
 
   loadAttacks();
@@ -26,27 +27,22 @@
   let range = $state({ from: 1, to: 100, step: 1, pad: 0 });
   let picked = $state<number | null>(null);
 
-  const found = $derived(parsePositions(intr.template.text));
-  const unframed = $derived(/transfer-encoding/i.test(intr.template.text) && chunksMissing(fromEditable({ text: clearMarkers(intr.template.text) })));
-  const sets = $derived(setsNeeded(intr.mode, found.positions.length));
+  const unframed = $derived(/transfer-encoding/i.test(intr.template.text) && chunksMissing(fromEditable(intr.template)));
+  const sets = $derived(setsNeeded(intr.mode, intr.positions.length));
+  const valueOf = (p: Position | undefined) => (p ? intr.template.text.slice(p.from, Math.min(p.to, p.from + 24)) : '');
+  const targetError = $derived(intr.targetError?.target === targetKey(intr.target) ? intr.targetError.text : null);
   const current = $derived(Math.max(0, Math.min(setIndex, sets - 1)));
   const planned = $derived(plannedCount());
   const set = $derived(intr.sets[current] ?? { text: '', transforms: [] });
   const lines = $derived(countLines(set.text));
 
-  function edited(text: string) {
+  function edited(text: string, positions: Position[]) {
     intr.template.text = text;
+    intr.positions = positions;
   }
-  function addMarker() {
-    if (!editor) return;
-    const { from, to } = editor.selection();
-    editor.replace(from, to, MARK + intr.template.text.slice(from, to) + MARK);
-  }
-  function clearMarks() {
-    if (!editor) return;
-    const { from, to } = editor.selection();
-    const all = from === to;
-    editor.replace(all ? 0 : from, all ? intr.template.text.length : to, clearMarkers(all ? intr.template.text : intr.template.text.slice(from, to)));
+  function mark() {
+    const refused = editor?.markSelection();
+    if (refused) toast(refused, true);
   }
   function write(text: string) {
     setAt(current).text = text;
@@ -94,11 +90,18 @@
     picked = sorted[next]?.n ?? null;
     list?.scrollToIndex(next);
   }
+  const confirmed = async (count: number) => count <= 10000 || (await ask(`This attack sends ${count.toLocaleString()} requests. Type "start" to go ahead.`))?.trim() === 'start';
   async function start() {
-    if (planned > 10000 && (await ask(`This attack sends ${planned.toLocaleString()} requests. Type "start" to go ahead.`))?.trim() !== 'start') return;
+    if (!(await confirmed(planned))) return;
     picked = null;
     startAttack();
   }
+  async function repeat() {
+    if (!attack || !(await confirmed(attack.total))) return;
+    picked = null;
+    repeatAttack();
+  }
+  const detail = $derived(intr.detail?.attack.id === intr.current ? intr.detail : null);
   function key(e: KeyboardEvent) {
     if (app.screen !== 'intruder' || app.palette || app.help || app.ask) return;
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.defaultPrevented) {
@@ -117,9 +120,10 @@
         <select aria-label="Scheme" value={intr.target.scheme} onchange={(e) => { const s = e.currentTarget.value as Scheme; if (intr.target.port === defaultPort(intr.target.scheme)) intr.target.port = defaultPort(s); intr.target.scheme = s; }}><option>http</option><option>https</option></select>
         <input class="host mono" type="text" aria-label="Target host" value={intr.target.host} onchange={(e) => setTargetHost(e.currentTarget.value.trim())} />
         <input class="port mono" type="number" aria-label="Target port" bind:value={intr.target.port} />
+        {#if targetError}<span class="error target-error" role="alert">{targetError}</span>{/if}
         <span class="grow"></span>
         <span class="mono" data-testid="planned">{planned.toLocaleString()} requests</span>
-        <button class="btn primary" disabled={!planned || found.unmatched || !intr.target.host} onclick={start}>Start attack <kbd>Ctrl Enter</kbd></button>
+        <button class="btn primary" disabled={!planned || !intr.target.host} onclick={start}>Start attack <kbd>Ctrl Enter</kbd></button>
       </div>
       <div class="fill">
         <Split id="intruder-config" dir="column" initial={0.5}>
@@ -127,15 +131,15 @@
             <div class="col">
               <div class="bar">
                 <h2 class="out-title">Template</h2>
-                <button class="btn" onclick={addMarker} title="Wrap the selected text in § markers">Mark selection §</button>
-                <button class="btn" onclick={clearMarks} title="Remove markers from the selection, or all of them">Clear markers</button>
+                <button class="btn" onclick={mark} title="The selected text becomes a position that payloads replace. With nothing selected, payloads are inserted at the cursor.">Mark selection</button>
+                <button class="btn" onclick={() => editor?.clearPositions()} title="Remove the positions the selection touches, or all of them. The text stays.">Clear markers</button>
                 <span class="grow"></span>
-                <span class={found.unmatched ? 'error' : 'dim'}>{found.unmatched ? 'A § has no partner' : `${found.positions.length} position${found.positions.length === 1 ? '' : 's'}`}</span>
+                <span class="dim">{intr.positions.length} position{intr.positions.length === 1 ? '' : 's'}</span>
               </div>
               {#if unframed}<div class="bar hint" role="status">{CHUNKS_MISSING}</div>{/if}
               <div class="fill">
                 {#key intr.rev}
-                  <CodeEditor bind:this={editor} value={intr.template.text} marks onchange={edited} onsubmit={start} label="Attack template" />
+                  <CodeEditor bind:this={editor} value={intr.template.text} positions={intr.positions} onchange={edited} onsubmit={start} label="Attack template" />
                 {/key}
               </div>
             </div>
@@ -149,15 +153,17 @@
                 <label>Concurrency <input class="small" type="number" min="1" max="50" bind:value={intr.concurrency} title="Requests in flight at once, 1 to 50" /></label>
                 <label>Delay ms <input class="small" type="number" min="0" bind:value={intr.delay} title="Pause between requests, to go easy on the target" /></label>
                 <label class="check" title="A payload changes the body size, so Content-Length must change with it."><input type="checkbox" bind:checked={intr.updateLength} />Update Content-Length</label>
+                <label class="check" title="For request smuggling work: results never share a connection."><input type="checkbox" bind:checked={intr.newConnection} />New connection per request</label>
               </div>
               <p class="hint">{MODES[intr.mode][1]}</p>
+              {#if intr.newConnection}<p class="hint">A new connection for every request, for request smuggling work: results never share a connection.</p>{/if}
               <div class="row">
                 {#if usesOneSet(intr.mode)}
                   <strong>Payloads</strong>
                 {:else}
                   <div class="seg" role="tablist">
                     {#each { length: sets } as _, i}
-                      <button role="tab" aria-selected={current === i} class={[{ on: current === i }]} onclick={() => (setIndex = i)}>Set {i + 1} ({found.positions[i]?.value || 'empty'})</button>
+                      <button role="tab" aria-selected={current === i} class={[{ on: current === i }]} onclick={() => (setIndex = i)}>Set {i + 1} ({valueOf(intr.positions[i]) || 'empty'})</button>
                     {/each}
                   </div>
                 {/if}
@@ -205,9 +211,15 @@
               {#if attack.state === 'running'}<button class="btn" onclick={() => act('pause')}>Pause</button>{/if}
               {#if attack.state === 'paused'}<button class="btn" onclick={() => act('resume')}>Resume</button>{/if}
               {#if attack.state === 'running' || attack.state === 'paused'}<button class="btn" onclick={() => act('stop')}>Stop</button>{/if}
+              {#if detail?.setup}
+                <button class="btn" onclick={loadSetup} title="Put its template, positions, payloads and options back into the form">Load into form</button>
+                <button class="btn" disabled={!detail.setup.payload_sets} onclick={repeat} title={detail.setup.payload_sets ? 'Send the same attack again' : 'Its payloads were not stored'}>Repeat</button>
+              {/if}
               <button class="btn" onclick={() => removeAttack(attack.id)}>Delete</button>
             {/if}
           </div>
+          {#if detail && !detail.setup}<div class="bar hint">Results only: what this attack was started with is not stored.</div>{/if}
+          {#if detail?.payloads_note}<div class="bar hint" role="status">{detail.payloads_note}</div>{/if}
           {#if attack && attack.sent > limits.page}
             <div class="bar">
               <span class="dim">Results {(intr.page * limits.page + 1).toLocaleString()} to {Math.min(attack.sent, (intr.page + 1) * limits.page).toLocaleString()}. Sorting covers these.</span>
@@ -251,6 +263,7 @@
 <style>
   .host { width: 180px; }
   .port { width: 70px; }
+  .target-error { flex: 1 1 24ch; font-size: 12px; }
   .small { width: 68px; }
   .config { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 6px; padding: 8px; overflow: auto; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }

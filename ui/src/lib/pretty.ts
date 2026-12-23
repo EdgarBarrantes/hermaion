@@ -1,6 +1,5 @@
 // Re-formatting for the viewers. The input is hostile traffic, so every function here reads
 // it once, left to right, and gives up above a size ceiling instead of freezing the page.
-import { bytesToLatin1 } from './bytes';
 
 /** Largest text that is re-formatted. */
 export const PRETTY_MAX = 2 * 1024 * 1024;
@@ -154,13 +153,4 @@ export function formatBody(s: string, type: string): { text: string; note: strin
   else if (/html|xml|svg/.test(t)) r = markup(s, PRETTY_MAX);
   else if (t.includes('x-www-form-urlencoded')) r = form(s, PRETTY_MAX);
   return { text: typeof r === 'string' ? r : s, note: r === TOO_BIG ? 'Too large to format: shown as it is.' : '' };
-}
-
-/** The first part of a longer body as text. A character cut at the end is left out. */
-export function decodePrefix(b: Uint8Array): string {
-  try {
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(b, { stream: true });
-  } catch {
-    return bytesToLatin1(b);
-  }
 }

@@ -245,13 +245,14 @@ describe('Small ones: repeater', () => {
 describe('the default intruder template', () => {
   it('uses CRLF for every line, and follows the target in its Host header', async () => {
     const { intr, setTargetHost } = await import('../src/state/intruder.svelte');
-    const { templateBytes } = await import('../src/lib/intruder');
-    const sent = () => new TextDecoder().decode(templateBytes(intr.template));
+    const sent = () => intr.template.text;
+    const values = () => intr.positions.map((p) => sent().slice(p.from, p.to));
     expect(sent()).toContain('POST /login HTTP/1.1\r\nHost: target.lab\r\n');
     expect(sent()).toContain('\r\n\r\nusername=');
     expect(sent().match(/(?<!\r)\n/g)).toBeNull();
     setTargetHost('other.lab');
     expect(sent()).toContain('\r\nHost: other.lab\r\n');
+    expect(values()).toEqual(['admin', 'secret']);
     // A Host header edited by hand to differ from the target is left alone.
     intr.template.text = intr.template.text.replace('Host: other.lab', 'Host: evil.example');
     setTargetHost('third.lab');

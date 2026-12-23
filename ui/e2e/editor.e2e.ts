@@ -223,3 +223,24 @@ describe('read-only viewers', () => {
     expect(await t.page.locator('.cm-search input[name=search]').count()).toBe(1);
   });
 });
+
+// An input method over a selection that holds a marked character once left its first keystroke
+// behind: the line was drawn again under it and Chrome started over (found by random.e2e.ts).
+// The request line is where the text is in several coloured pieces.
+describe('composing over a selection with marked characters', () => {
+  it.each([['a lone CR', 'qq\r'], ['a control character', 'q\x01'], ['a raw byte', 'q\xff'], ['U+2028', 'q\xe2\x80\xa8']])('%s', async (_, start) => {
+    const raw = start + 'Host: a\r\n\r\nb';
+    await t.repeater(raw);
+    await t.at(0, 0);
+    for (let i = 0; i < 4; i++) await t.key('Shift+ArrowRight');
+    const before = await t.view(EDITOR);
+    await t.compose('に');
+    await t.compose('にほ');
+    await t.text('日本');
+    const want = before.doc.slice(0, before.from) + '日本' + before.doc.slice(before.to);
+    expect((await t.view(EDITOR)).doc).toBe(want);
+    // Taking the selection and writing over it are one step.
+    await t.key('Control+z');
+    expect(await t.saved()).toBe(raw);
+  });
+});

@@ -5,7 +5,7 @@ import { tooManyMarks } from '../src/components/wire';
 import { utf8, bytesToLatin1 } from '../src/lib/bytes';
 import { htmlDecode, STEPS, base64Decode } from '../src/lib/codec';
 import { diffLines, diffWords } from '../src/lib/diff';
-import { decodePrefix, formatBody, PRETTY_MAX, prettyForm, prettyJson, prettyMarkup, VIEW_MAX } from '../src/lib/pretty';
+import { formatBody, PRETTY_MAX, prettyForm, prettyJson, prettyMarkup, VIEW_MAX } from '../src/lib/pretty';
 
 // Some inputs are 5 MB and run up to three times; the time limits are the assertions below.
 vi.setConfig({ testTimeout: 60_000 });
@@ -101,18 +101,6 @@ describe('Other slow paths on large input', () => {
     }
   });
   it('base64 with a long run of padding', () => within(200, () => expect(() => base64Decode(rep('=', KB256) + 'x')).toThrow()));
-});
-
-describe('Bodies over 256 KiB show UTF-8 as latin1 mojibake', () => {
-  it('decodes a clipped slice as UTF-8, even cut inside a character', () => {
-    const body = utf8('x' + 'é'.repeat(KB256));
-    const text = decodePrefix(body.subarray(0, KB256));
-    expect(text.startsWith('xéé')).toBe(true);
-    expect(text.endsWith('é')).toBe(true);
-  });
-  it('still falls back to latin1 for other bytes', () => {
-    expect(decodePrefix(Uint8Array.of(0x61, 0xff, 0x62))).toBe('aÿb');
-  });
 });
 
 describe('Small ones: decoder', () => {

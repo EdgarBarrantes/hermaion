@@ -10,18 +10,21 @@
   import { openSearchPanel, search, searchKeymap } from '@codemirror/search';
   import { EditorState, Prec } from '@codemirror/state';
   import { EditorView, drawSelection, keymap, lineNumbers } from '@codemirror/view';
-  import { bodyLanguage, httpLanguage, markers, theme } from './editor';
+  import { bodyLanguage, httpLanguage, theme } from './editor';
+  import { positions as ranges, positionsField, setPositions } from './positions';
+  import { addPosition, removePositions, type Position } from '../lib/positions';
   import { asGiven, bodyStart, dispatchGuarded, endingAt, isMarked, tooManyMarks, wire } from './wire';
 
-  let { value, readonly = false, ends = false, wrap = true, marks = false, bodyOnly = false, onchange, onsubmit, label }: {
+  let { value, readonly = false, ends = false, wrap = true, positions, bodyOnly = false, onchange, onsubmit, label }: {
     value: string;
     readonly?: boolean;
     /** Mark unusual line endings in a read-only view. Fixed for the life of the editor. */
     ends?: boolean;
     wrap?: boolean;
-    marks?: boolean;
+    /** Gives the editor positions (ranges beside the text), starting with these. */
+    positions?: Position[];
     bodyOnly?: boolean;
-    onchange?: (v: string) => void;
+    onchange?: (v: string, positions: Position[]) => void;
     onsubmit?: () => void;
     label: string;
   } = $props();
@@ -49,7 +52,7 @@
     // Chrome reports the loss of focus while the parent is already replacing this editor. The
     // text belongs to the message it was typed in, so it must not go to the next one.
     if (given !== null || !view || value !== seen) return;
-    onchange?.((given = view.state.sliceDoc()));
+    onchange?.((given = view.state.sliceDoc()), (view.state.field(positionsField, false) ?? []).map(({ from, to }) => ({ from, to })));
     seen = value;
   }
   /** Before anything outside the editor can use the text: a button, a shortcut, closing the page. */
@@ -68,6 +71,8 @@
   function make(doc: string) {
     const mark = !tooManyMarks(doc);
     unmarked = !mark;
+    // The positions start the editor off; a later list is the editor's own, told back.
+    const start = untrack(() => positions);
     return EditorState.create({
       doc,
       extensions: [
@@ -81,12 +86,13 @@
         bodyOnly ? bodyLanguage : httpLanguage,
         theme,
         wrap ? EditorView.lineWrapping : [],
-        marks ? markers : [],
+        start ? ranges(start) : [],
         EditorView.contentAttributes.of({ 'aria-label': label, spellcheck: 'false' }),
         EditorView.updateListener.of((u) => {
           if (!readonly && (u.docChanged || u.selectionSet)) watch(u.state);
           if (u.docChanged) unmarked = !isMarked(u.state);
-          if (u.docChanged && !u.transactions.some((tr) => tr.annotation(asGiven))) changed();
+          const marked = u.transactions.some((tr) => tr.effects.some((e) => e.is(setPositions)));
+          if ((u.docChanged || marked) && !u.transactions.some((tr) => tr.annotation(asGiven))) changed();
         }),
       ],
     });
@@ -138,9 +144,25 @@
     const r = view!.state.selection.main;
     return { from: r.from, to: r.to };
   }
-  export function replace(from: number, to: number, insert: string) {
-    view?.dispatch({ changes: { from, to, insert }, selection: { anchor: from, head: from + insert.length } });
+  function setRanges(list: Position[]) {
+    view?.dispatch({ effects: setPositions.of(list) });
+    tellNow();
     view?.focus();
+  }
+  /** Marks the selection as one more position. Gives back why not, or null. */
+  export function markSelection(): string | null {
+    if (!view) return null;
+    const { from, to } = view.state.selection.main;
+    const next = addPosition(view.state.sliceDoc(), view.state.field(positionsField), from, to);
+    if (typeof next === 'string') return next;
+    setRanges(next);
+    return null;
+  }
+  /** Removes the positions the selection touches, or all of them. The text stays. */
+  export function clearPositions() {
+    if (!view) return;
+    const { from, to } = view.state.selection.main;
+    setRanges(removePositions(view.state.field(positionsField), from, to));
   }
 </script>
 

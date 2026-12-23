@@ -1,6 +1,6 @@
 // CodeMirror setup shared by every message viewer and editor.
 import { HighlightStyle, StreamLanguage, syntaxHighlighting, type StringStream } from '@codemirror/language';
-import { EditorView, Decoration, ViewPlugin, MatchDecorator, type DecorationSet, type ViewUpdate } from '@codemirror/view';
+import { EditorView } from '@codemirror/view';
 import { tags as t } from '@lezer/highlight';
 
 type S = { line: number; body: boolean; inTag: boolean };
@@ -104,24 +104,16 @@ export const theme = [
     '.cm-panel.cm-search input, .cm-panel.cm-search button': { backgroundColor: 'var(--bg)', backgroundImage: 'none', color: 'var(--text)', border: '1px solid var(--line)' },
     '.cm-searchMatch': { backgroundColor: 'var(--hl-yellow)' },
     '.cm-searchMatch-selected': { backgroundColor: 'var(--hl-orange)', outline: '1px solid var(--out)' },
-    '.cm-marker': { backgroundColor: 'var(--hl-orange)', color: 'var(--text)', borderTop: '1px solid var(--out)', borderBottom: '1px solid var(--out)' },
+    '.cm-position': { backgroundColor: 'var(--hl-orange)', borderTop: '1px solid var(--out)', borderBottom: '1px solid var(--out)', padding: '1px 0' },
+    // The two ends are bars with a lip, so two positions that touch still read as two.
+    '.cm-position-edge': { display: 'inline-block', position: 'relative', width: '3px', height: '1.35em', verticalAlign: 'text-bottom', backgroundColor: 'var(--out)' },
+    '.cm-position-open': { borderRadius: '3px 0 0 3px' },
+    '.cm-position-close': { borderRadius: '0 3px 3px 0' },
+    '.cm-position-empty': { width: '5px', borderRadius: '3px', backgroundColor: 'transparent', border: '1px solid var(--out)' },
+    // The number of the position, which is also the number of its payload set.
+    '.cm-position-edge[data-n]::before': { content: 'attr(data-n)', position: 'absolute', bottom: '100%', left: '0', marginBottom: '-4px', font: '700 8px var(--ui)', lineHeight: '8px', color: 'var(--out)', pointerEvents: 'none' },
     '.cm-specialChar': { color: 'var(--held)' },
     '.cm-wire': { font: '9px var(--ui)', fontWeight: '700', padding: '0 2px', margin: '0 1px', borderRadius: '3px', verticalAlign: '1px', border: '1px solid currentColor', color: 'var(--held)' },
     '.cm-wire-quiet': { color: 'var(--dim)', opacity: '0.6' },
   }),
 ];
-
-/** Highlights §position§ pairs in the Intruder template. */
-const matcher = new MatchDecorator({ regexp: /§[^§\n]*§/g, decoration: Decoration.mark({ class: 'cm-marker' }) });
-export const markers = ViewPlugin.fromClass(
-  class {
-    set: DecorationSet;
-    constructor(view: EditorView) {
-      this.set = matcher.createDeco(view);
-    }
-    update(u: ViewUpdate) {
-      this.set = matcher.updateDeco(u, this.set);
-    }
-  },
-  { decorations: (v) => v.set },
-);

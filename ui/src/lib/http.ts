@@ -16,7 +16,8 @@
 //    again, by the rule for other programs).
 // 4. Header-only actions patch the bytes in place with the functions below, and the body
 //    never goes through text.
-// 5. In the Intruder a typed § is a marker. An original A7 byte is a raw byte, not a §.
+// 5. Intruder positions are ranges kept beside the text (lib/positions.ts), never characters in
+//    it. No character means anything special.
 import { b64ToBytes, bytesToLatin1, concatBytes, decodeWire, encodeWire, latin1ToBytes, utf8 } from './bytes';
 import type { Message, Source, Target } from './types';
 

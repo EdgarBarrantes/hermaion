@@ -19,6 +19,7 @@ import {
 import {
   Decoration, EditorView, ViewPlugin, WidgetType, highlightSpecialChars, keymap, type Command, type DecorationSet, type KeyBinding, type ViewUpdate,
 } from '@codemirror/view';
+import { relocated } from './positions';
 
 export type Ending = 'auto' | 'crlf' | 'lf' | 'cr';
 export const ENDINGS = { crlf: '\r\n', lf: '\n', cr: '\r' } as const;
@@ -209,6 +210,8 @@ const moveLine = (up: boolean): Command => (view) => {
   view.dispatch({
     changes: [{ from, to }, { from: up ? block.to : block.from, insert: doc.slice(from, to) }],
     selection: { anchor: anchor + by, head: head + by }, userEvent: 'move.line', scrollIntoView: true,
+    // It is the other line that is taken out and put back, so positions in it go along.
+    annotations: relocated.of({ from, to, at: up ? block.to : block.from }),
   });
   return true;
 };
@@ -438,6 +441,14 @@ const nativeEdits = (enterKey: Command): Extension => {
     deleteEntireSoftLine: removeLine, insertParagraph: enterKey, insertLineBreak: enterKey,
   };
   return Prec.highest(EditorView.domEventHandlers({
+    // An input method writes over the selection through the page. Where that holds a marked
+    // character, the line is drawn again under it, Chrome commits what it has and starts over:
+    // the first keystroke stays. So the selection goes first, and it composes at a cursor.
+    compositionstart(_, view) {
+      const { state } = view;
+      if (!state.readOnly && !state.selection.main.empty) view.dispatch(state.replaceSelection(''), { userEvent: 'input.type.compose' });
+      return false;
+    },
     beforeinput(e, view) {
       const { state } = view;
       if (state.readOnly) return true;

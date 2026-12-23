@@ -120,6 +120,23 @@ export type Attack = {
   sent: number;
   created: number;
 };
+/** What an attack was started with: a valid body to start it again once `payload_sets` is set. */
+export type AttackSetup = {
+  name: string;
+  target: Target;
+  mode: AttackMode;
+  template_b64: string;
+  /** Byte offsets into the template. */
+  positions: [number, number][];
+  /** Null when they were too large to store. */
+  payload_sets: string[][] | null;
+  concurrency: number;
+  delay_ms: number;
+  update_content_length: boolean;
+  new_connection_per_request: boolean;
+};
+/** `setup` is null for an attack from before setups were stored. */
+export type AttackDetail = { attack: Attack; setup: AttackSetup | null; payloads_note: string | null };
 export type AttackResult = {
   n: number;
   payloads: string[];

@@ -2,12 +2,13 @@
   import { app, go, SCREENS, toggleIntercept, toggleTheme, attempt } from '../state/app.svelte';
   import { api } from '../lib/api';
   import { newTab } from '../state/repeater.svelte';
+  import { forwardEverything } from '../state/held.svelte';
 
   type Command = { label: string; key?: string; run: () => void };
   const commands: Command[] = [
     ...SCREENS.map((s, i) => ({ label: `Go to ${s.label}`, key: `Alt ${i + 1}`, run: () => go(s.id) })),
     { label: 'Turn intercept on or off', key: 'Alt I', run: toggleIntercept },
-    { label: 'Forward all held messages', run: () => attempt(api.forwardAll()) },
+    { label: 'Forward all held messages', run: forwardEverything },
     { label: 'New Repeater tab', run: () => { go('repeater'); newTab(); } },
     { label: 'Launch proxied browser', run: () => attempt(api.launchBrowser()) },
     { label: 'Switch theme', run: toggleTheme },

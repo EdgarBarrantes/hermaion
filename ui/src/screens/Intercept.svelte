@@ -1,32 +1,29 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { api } from '../lib/api';
-  import { b64ToBytes, bytesToB64 } from '../lib/bytes';
-  import { CHUNKS_MISSING, chunksMissing, flowUrl, fromEditable, messageBytes, reframe, removeHeader, toEditable, updateContentLength, wasDecoded, type EditableMessage } from '../lib/http';
-  import type { HeldItem, InterceptItem } from '../lib/types';
+  import { b64ToBytes } from '../lib/bytes';
+  import { CHUNKS_MISSING, chunksMissing, flowUrl, messageBytes, toEditable, type EditableMessage } from '../lib/http';
+  import type { InterceptItem } from '../lib/types';
   import CodeEditor from '../components/CodeEditor.svelte';
   import HexView from '../components/HexView.svelte';
   import Split from '../components/Split.svelte';
   import { ApiError } from '../lib/api';
   import { passedNote } from '../lib/format';
   import VirtualList from '../components/VirtualList.svelte';
-  import { app, attempt, dequeue as unlist, held, loadIntercept, setIntercept, toggleIntercept } from '../state/app.svelte';
+  import { app, attempt, dequeue as unlist, held, setIntercept, toggleIntercept } from '../state/app.svelte';
   import { isBinary } from '../lib/bytes';
-  import { Drafts, forwardAll, sameHeld } from '../state/intercept';
+  import { sameHeld } from '../state/intercept';
+  import { drafts, forwardEverything, heldOutput, options, release as releaseHeld } from '../state/held.svelte';
 
   /** A larger binary body would make the text editor slow; it is shown as hex. */
   const BINARY_EDIT_MAX = 256 * 1024;
 
   let chosen = $state<number | null>(null);
-  let updateLength = $state(true);
-  let busy = false;
   let editor: CodeEditor | undefined = $state();
 
   const queue = $derived(held.state.queue);
   const item = $derived(queue.find((q) => q.id === chosen) ?? queue[0] ?? null);
 
-  // Edits are kept per held message until it leaves the queue.
-  const drafts = new Drafts<EditableMessage>();
   $effect(() => drafts.keep(queue));
   let current = $state.raw<{ item: InterceptItem; edit: EditableMessage; hex: boolean } | null>(null);
   function open(it: InterceptItem) {
@@ -61,63 +58,24 @@
     edits++;
   }
 
-  function output(it: HeldItem): string | undefined {
-    const draft = drafts.get(it);
-    if (!draft) return undefined;
-    const { message } = drafts.item(it.id)!;
-    const original = messageBytes(message).raw;
-    if (draft.text === toEditable(original).text) return undefined;
-    let bytes = fromEditable(draft);
-    // The editor holds the decompressed body, so it is sent as plain text.
-    if (wasDecoded(message)) bytes = removeHeader(bytes, 'content-encoding');
-    // The proxy took the chunks off the body it received, and what is sent back is used as given.
-    if (updateLength) bytes = updateContentLength(chunksMissing(original) ? reframe(bytes) : bytes);
-    return bytesToB64(bytes);
-  }
-
   // Drafts are plain objects, so a count says when one has changed.
   let edits = $state(0);
   const unframed = $derived.by(() => {
     void edits;
-    const out = current && output(current.item);
+    const out = current && heldOutput(current.item);
     return !!out && chunksMissing(b64ToBytes(out));
   });
 
-  function dequeue(id: number) {
-    drafts.delete(id);
-    unlist(id);
-  }
-
-  async function act(kind: 'forward' | 'drop' | 'all') {
-    if (busy || (kind !== 'all' && !item)) return;
-    busy = true;
-    const it = item!;
-    try {
-      let done;
-      if (kind === 'all') {
-        done = await attempt(forwardAll(queue, output, api, dequeue));
-        if (done) drafts.clear();
-      } else {
-        // Inside an async function, so an edit that cannot be encoded is shown like any error.
-        const run = async () => (kind === 'forward' ? api.forward(it.id, output(it)) : api.drop(it.id));
-        done = await attempt(run());
-        if (done) dequeue(it.id);
-      }
-      // The events say what left the queue. Without them, or after a refusal, it is read again.
-      if (!done || app.connection !== 'open') await loadIntercept();
-    } finally {
-      busy = false;
-    }
-  }
+  const release = (kind: 'forward' | 'drop') => item && releaseHeld(item, kind);
 
   function key(e: KeyboardEvent) {
     if (app.screen !== 'intercept' || app.palette || app.help || app.ask) return;
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.defaultPrevented) {
       e.preventDefault();
-      act('forward');
+      release('forward');
     } else if (e.altKey && e.key.toLowerCase() === 'd') {
       e.preventDefault();
-      act('drop');
+      release('drop');
     }
   }
 </script>
@@ -130,9 +88,9 @@
     <label class="check"><input type="checkbox" checked={held.state.responses} onchange={(e) => setIntercept({ responses: e.currentTarget.checked })} />Hold responses too</label>
     <label class="check"><input type="checkbox" checked={held.state.scope_only} onchange={(e) => setIntercept({ scope_only: e.currentTarget.checked })} />Only in scope</label>
     <span class="grow"></span>
-    <button class="btn primary" disabled={!item} onclick={() => act('forward')}>Forward <kbd>Ctrl Enter</kbd></button>
-    <button class="btn" disabled={!item} onclick={() => act('drop')}>Drop <kbd>Alt D</kbd></button>
-    <button class="btn" disabled={!queue.length} onclick={() => act('all')}>Forward all</button>
+    <button class="btn primary" disabled={!item} onclick={() => release('forward')}>Forward <kbd>Ctrl Enter</kbd></button>
+    <button class="btn" disabled={!item} onclick={() => release('drop')}>Drop <kbd>Alt D</kbd></button>
+    <button class="btn" disabled={!queue.length} onclick={() => forwardEverything()}>Forward all</button>
   </div>
   {#if held.state.passed}
     <div class="bar passed" role="status">{passedNote(held.state.passed)}. They went through unchanged by you.{held.state.enabled && queue.length ? ' Forward or drop some and new ones are held again.' : ''}</div>
@@ -168,7 +126,7 @@
               <div class="bar">
                 <h2 class={item.kind === 'request' ? 'out-title' : 'in-title'}>Held {item.kind}</h2>
                 <span class="mono dim grow">{item.summary.method} {flowUrl(item.summary)}</span>
-                <label class="check" title="Content-Length tells the server how many body bytes follow. Leave this on unless you are testing what happens when it is wrong."><input type="checkbox" bind:checked={updateLength} />Update Content-Length</label>
+                <label class="check" title="Content-Length tells the server how many body bytes follow. Leave this on unless you are testing what happens when it is wrong."><input type="checkbox" bind:checked={options.updateLength} />Update Content-Length</label>
                 <button class="btn plain" onclick={() => editor?.find()} disabled={current.hex}>Find</button>
               </div>
               {#if current.item.message.truncated}<div class="bar error">This body is truncated. Editing it would send only the stored part.</div>{/if}
@@ -178,7 +136,7 @@
                   <HexView bytes={messageBytes(current.item.message).raw} />
                 {:else}
                   {#key current}
-                    <CodeEditor bind:this={editor} value={current.edit.text} onchange={edited} onsubmit={() => act('forward')} label="Held message" />
+                    <CodeEditor bind:this={editor} value={current.edit.text} onchange={edited} onsubmit={() => release('forward')} label="Held message" />
                   {/key}
                 {/if}
               </div>

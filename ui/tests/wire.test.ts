@@ -5,7 +5,6 @@ import { asGiven, bodyStart, endingAt, isMarked, pasted, typeEnding, wire, type 
 import { b64ToBytes, bytesToB64, bytesToLatin1, decodeWire, encodeWire, latin1ToBytes, utf8 } from '../src/lib/bytes';
 import { toCurl } from '../src/lib/curl';
 import { chunksMissing, editableBytes, fromEditable, headLength, reframe, removeHeader, setHeader, setHttpVersion, toEditable, updateContentLength, wasDecoded } from '../src/lib/http';
-import { clearMarkers, MARK, parsePositions, templateBytes } from '../src/lib/intruder';
 import { restoreSend } from '../src/lib/resend';
 import type { FlowDetail, Message, RepeaterTab } from '../src/lib/types';
 import { ALL, rnd } from './corpus';
@@ -34,7 +33,6 @@ describe('no edit, no change', () => {
     for (const raw of ALL) {
       expect(str(fromEditable(toEditable(raw)))).toBe(str(raw));
       expect(str(saved(state(raw)))).toBe(str(raw));
-      expect(str(templateBytes(toEditable(raw)))).toBe(str(raw));
     }
   });
   it('gives every byte its own character and is not confused by lone surrogate escapes in UTF-8', () => {
@@ -108,7 +106,7 @@ describe('an edit changes only what was edited', () => {
   it('finding: fromEditable rewrites line endings the user did not touch', () => {
     const raw = L('POST / HTTP/1.1\r\nHost: a\nX: 1\r\n\r\na\nb\r\nc');
     expect(typeAfter(raw, 'X: 1', '2')).toBe('POST / HTTP/1.1\r\nHost: a\nX: 12\r\n\r\na\nb\r\nc');
-    expect(str(templateBytes(toEditable(raw)))).toBe(str(raw));
+    expect(str(fromEditable(toEditable(raw)))).toBe(str(raw));
   });
   it('finding: one character above U+00FF re-encodes a whole binary body', () => {
     const raw = L('POST / HTTP/1.1\r\n\r\nx=1&bin=\xff\xfe\x80');
@@ -271,18 +269,6 @@ describe('curl', () => {
   it('does not let curl invent a Content-Type', () => {
     expect(toCurl(L('POST / HTTP/1.1\r\n\r\nx'), target)).toContain(`-H 'Content-Type:' --data-raw 'x'`);
     expect(toCurl(L('POST / HTTP/1.1\r\nContent-type: a/b\r\n\r\nx'), target)).not.toContain(`'Content-Type:'`);
-  });
-});
-
-describe('intruder markers', () => {
-  it('finding: byte 0xA7 in binary templates is not a position marker', () => {
-    const raw = L('POST / HTTP/1.1\r\n\r\nk=\xa7\x01\xa7&\xff');
-    const { text } = toEditable(raw);
-    expect(parsePositions(text)).toEqual({ positions: [], unmatched: false });
-    expect(clearMarkers(text)).toBe(text);
-    const marked = text.replace('k', MARK + 'k' + MARK);
-    expect(parsePositions(marked).positions.map((p) => p.value)).toEqual(['k']);
-    expect(str(templateBytes({ text: marked }))).toBe('POST / HTTP/1.1\r\n\r\n\xc2\xa7k\xc2\xa7=\xa7\x01\xa7&\xff');
   });
 });
 

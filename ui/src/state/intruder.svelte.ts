@@ -1,25 +1,37 @@
-import { api } from '../lib/api';
-import { bytesToB64 } from '../lib/bytes';
+import { api, ApiError, type AttackSpec } from '../lib/api';
+import { b64ToBytes, bytesToB64 } from '../lib/bytes';
 import { authority, copyToSend, fromEditable, toEditable, type EditableMessage } from '../lib/http';
-import { countLines, numberRange, parsePositions, requestCountOf, setsNeeded, templateBytes, type Transform } from '../lib/intruder';
+import { countLines, numberRange, requestCountOf, setsNeeded, type Transform } from '../lib/intruder';
 import { offload } from '../lib/offload';
-import type { Attack, AttackMode, AttackResult, ServerEvent, Target } from '../lib/types';
+import { byteOffsets, fromByteOffsets, mapPositions, type Position } from '../lib/positions';
+import type { Attack, AttackDetail, AttackMode, AttackResult, ServerEvent, Target } from '../lib/types';
 import { attempt, go, listen, toast } from './app.svelte';
 import { requestForEditing } from './repeater.svelte';
 
 export type PayloadSet = { text: string; transforms: Transform[] };
 const emptySet = (): PayloadSet => ({ text: '', transforms: [] });
 
+const EXAMPLE = 'POST /login HTTP/1.1\r\nHost: target.lab\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 0\r\n\r\nusername=admin&password=secret';
+const exampleValue = (value: string) => ({ from: EXAMPLE.indexOf(value), to: EXAMPLE.indexOf(value) + value.length });
+
 export const intr = $state({
   name: 'Attack 1',
   target: { scheme: 'https', host: 'target.lab', port: 443 } as Target,
-  template: { text: 'POST /login HTTP/1.1\r\nHost: target.lab\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 0\r\n\r\nusername=§admin§&password=§secret§' } as EditableMessage,
+  template: { text: EXAMPLE } as EditableMessage,
+  /** Ranges of the template text that payloads replace. */
+  positions: [exampleValue('admin'), exampleValue('secret')] as Position[],
+  /** Bumped when the template is replaced from outside the editor. */
   rev: 0,
   mode: 'sniper' as AttackMode,
   sets: [emptySet()] as PayloadSet[],
   concurrency: 5,
   delay: 0,
   updateLength: true,
+  newConnection: false,
+  /** Why the last start was refused for its target, and which target that was. */
+  targetError: null as { text: string; target: string } | null,
+  /** What the selected attack was started with, once it is read. */
+  detail: null as AttackDetail | null,
   attacks: [] as Attack[],
   current: null as number | null,
   resultsVersion: 0,
@@ -45,7 +57,7 @@ function sizeOf(i: number): number {
 }
 
 /** How many requests the attack would send. Transforms do not change the number. */
-export function plannedCount(positions = parsePositions(intr.template.text).positions.length): number {
+export function plannedCount(positions = intr.positions.length): number {
   return requestCountOf(intr.mode, positions, Array.from({ length: setsNeeded(intr.mode, positions) }, (_, i) => sizeOf(i)));
 }
 
@@ -63,36 +75,85 @@ export async function sendToIntruder(flowId: number) {
   if (!d) return;
   intr.target = { scheme: d.scheme, host: d.host, port: d.port };
   intr.template = toEditable(copyToSend(d.source, requestForEditing(d)));
+  intr.positions = [];
   intr.rev++;
   intr.name = `${d.method} ${d.path.split('?')[0]}`.slice(0, 40);
   go('intruder');
 }
 
+export const targetKey = (t: Target) => `${t.scheme} ${t.host} ${t.port}`;
+
+/** Starts an attack. A refusal of the target stays beside its field. */
+async function launch(spec: AttackSpec) {
+  intr.targetError = null;
+  let attack: Attack;
+  try {
+    attack = await api.startAttack(spec);
+  } catch (e) {
+    const text = e instanceof Error ? e.message : String(e);
+    // The wording of the backend's checks on a target (src/gate.rs).
+    const aboutTarget = e instanceof ApiError && e.status === 400 && /target\.(host|port|scheme)|\(the target\)|own listeners/.test(text);
+    if (aboutTarget) intr.targetError = { text, target: targetKey(spec.target) };
+    else toast(text, true);
+    return;
+  }
+  upsertAttack(attack);
+  await select(attack.id);
+}
+
 export async function startAttack() {
-  const positions = parsePositions(intr.template.text);
-  if (positions.unmatched) return toast('One § marker has no partner. Markers come in pairs.', true);
-  const count = plannedCount(positions.positions.length);
-  if (!count) return toast(positions.positions.length ? 'Every payload set needs at least one payload.' : 'Mark at least one position in the template first.', true);
+  const count = plannedCount();
+  const positions = intr.positions.length;
+  if (!count) return toast(positions ? 'Every payload set needs at least one payload.' : 'Mark at least one position in the template first.', true);
   if (count > 1_000_000) return toast(`That is ${count.toLocaleString()} requests. Use smaller payload sets.`, true);
-  const wanted = Array.from({ length: setsNeeded(intr.mode, positions.positions.length) }, (_, i) => $state.snapshot(intr.sets[i] ?? emptySet()));
+  const wanted = Array.from({ length: setsNeeded(intr.mode, positions) }, (_, i) => $state.snapshot(intr.sets[i] ?? emptySet()));
+  // Read before the payloads are built, so that typing meanwhile cannot mix two templates.
   const spec = {
     target: $state.snapshot(intr.target),
-    template_b64: bytesToB64(templateBytes(intr.template)),
+    template_b64: bytesToB64(fromEditable(intr.template)),
+    positions: byteOffsets(intr.template.text, intr.positions),
     mode: intr.mode,
   };
   const sets = await attempt(builder.run({ op: 'payloads', sets: wanted }));
   if (!sets) return;
-  const attack = await attempt(api.startAttack({
+  await launch({
     name: intr.name || `${intr.target.host} attack`,
     ...spec,
     payload_sets: sets,
     concurrency: Math.min(50, Math.max(1, Math.round(intr.concurrency) || 5)),
     delay_ms: Math.max(0, Math.round(intr.delay) || 0),
     update_content_length: intr.updateLength,
-  }));
-  if (!attack) return;
-  upsertAttack(attack);
-  await select(attack.id);
+    new_connection_per_request: intr.newConnection,
+  });
+}
+
+/** Sends the selected attack again, exactly as it was. */
+export async function repeatAttack() {
+  const setup = intr.detail?.setup;
+  if (setup?.payload_sets) await launch({ ...$state.snapshot(setup), payload_sets: $state.snapshot(setup.payload_sets)! });
+}
+
+/** Puts what the selected attack was started with back into the form, to be changed. */
+export function loadSetup() {
+  const setup = intr.detail?.setup;
+  if (!setup) return;
+  const { text, positions, moved } = fromByteOffsets(b64ToBytes(setup.template_b64), setup.positions);
+  intr.name = setup.name;
+  intr.target = { ...setup.target };
+  intr.template = { text };
+  intr.positions = positions;
+  intr.mode = setup.mode;
+  intr.concurrency = setup.concurrency;
+  intr.delay = setup.delay_ms;
+  intr.updateLength = setup.update_content_length;
+  intr.newConnection = setup.new_connection_per_request;
+  intr.targetError = null;
+  // A line each. Transforms were applied before they were stored.
+  const lists = setup.payload_sets ?? [];
+  intr.sets = lists.length ? lists.map((list) => ({ text: list.join('\n') + (list.at(-1) === '' ? '\n' : ''), transforms: [] })) : [emptySet()];
+  intr.rev++;
+  if (moved) toast('A position began or ended inside a line ending. It now takes the whole of it.', true);
+  if (lists.some((list) => list.some((p) => /[\r\n]/.test(p)))) toast('Some payloads hold line breaks, which the list cannot show. Repeat sends them as they were.', true);
 }
 
 /** Ids of deleted attacks, with when each was made: events for them may still be queued. */
@@ -125,10 +186,16 @@ export async function select(id: number | null, page = 0) {
   results.length = 0;
   seen.clear();
   intr.resultsVersion++;
-  if (id !== null) await fetchResults(id);
+  if (intr.detail?.attack.id !== id) intr.detail = null;
+  if (id !== null) await Promise.all([fetchResults(id), intr.detail ? null : fetchDetail(id)]);
 }
 
 export const showPage = (page: number) => select(intr.current, page);
+
+async function fetchDetail(id: number) {
+  const detail = await attempt(api.attack(id));
+  if (detail && intr.current === id) intr.detail = detail;
+}
 
 async function fetchResults(id: number) {
   const epoch = intr.epoch;
@@ -171,11 +238,15 @@ export async function removeAttack(id: number) {
 export function setTargetHost(host: string) {
   const old = authority(intr.target);
   intr.target.host = host;
-  intr.template.text = intr.template.text.replace(/(\nHost:[ \t]*)([^\r\n]*)/i, (line, name, value) => (value === old ? name + authority(intr.target) : line));
+  const found = /(\nHost:[ \t]*)([^\r\n]*)/i.exec(intr.template.text);
+  if (found?.[2] === old) {
+    const [from, value] = [found.index + found[1].length, authority(intr.target)];
+    const text = intr.template.text.slice(0, from) + value + intr.template.text.slice(from + old.length);
+    intr.positions = mapPositions(intr.positions, [{ from, to: from + old.length, insert: value.length }], text);
+    intr.template.text = text;
+  }
   intr.rev++;
 }
-
-export const templateB64 = () => bytesToB64(fromEditable(intr.template));
 
 listen({
   events: (batch: ServerEvent[]) => {

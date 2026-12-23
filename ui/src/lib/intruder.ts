@@ -1,23 +1,5 @@
 import { bytesToB64, utf8 } from './bytes';
-import { fromEditable, type EditableMessage } from './http';
 import type { AttackMode, AttackResult } from './types';
-
-export const MARK = '§';
-
-export type Position = { from: number; to: number; value: string };
-
-/** Pairs of § in order. `unmatched` is true when one marker has no partner. */
-export function parsePositions(text: string): { positions: Position[]; unmatched: boolean } {
-  const marks: number[] = [];
-  for (let i = text.indexOf(MARK); i >= 0; i = text.indexOf(MARK, i + 1)) marks.push(i);
-  const positions: Position[] = [];
-  for (let i = 0; i + 1 < marks.length; i += 2) {
-    positions.push({ from: marks[i], to: marks[i + 1] + 1, value: text.slice(marks[i] + 1, marks[i + 1]) });
-  }
-  return { positions, unmatched: marks.length % 2 === 1 };
-}
-
-export const clearMarkers = (text: string): string => text.replaceAll(MARK, '');
 
 export function usesOneSet(mode: AttackMode): boolean {
   return mode === 'sniper' || mode === 'battering_ram';
@@ -47,12 +29,6 @@ export function requestCountOf(mode: AttackMode, positions: number, sizes: numbe
       return used.reduce((n, s) => n * s, 1);
   }
 }
-
-/**
- * The template as wire bytes. A § is written as C2 A7, the marker the engine looks for; an
- * original A7 byte is a raw byte in the text, so it is neither a marker nor changed.
- */
-export const templateBytes = (e: EditableMessage): Uint8Array<ArrayBuffer> => fromEditable(e);
 
 export function numberRange(from: number, to: number, step: number, pad = 0, limit = 1_000_000): string[] {
   const out: string[] = [];

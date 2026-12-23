@@ -5,7 +5,7 @@ import { toCurl, shellQuote } from '../src/lib/curl';
 import { diffLines } from '../src/lib/diff';
 import { FlowStore, flowMatches } from '../src/lib/flowstore';
 import { fromEditable, headLength, parseHead, parseRequestLine, removeHeader, splitMessage, toEditable, updateContentLength } from '../src/lib/http';
-import { numberRange, parsePositions, requestCount, transformPayload } from '../src/lib/intruder';
+import { numberRange, requestCount, transformPayload } from '../src/lib/intruder';
 import { md5 } from '../src/lib/md5';
 import { prettyJson } from '../src/lib/pretty';
 import type { Flow } from '../src/lib/types';
@@ -80,11 +80,6 @@ describe('curl export', () => {
 });
 
 describe('intruder', () => {
-  it('finds positions and reports an unpaired marker', () => {
-    expect(parsePositions('a=§x§&b=§§').positions.map((p) => p.value)).toEqual(['x', '']);
-    expect(parsePositions('a=§x').unmatched).toBe(true);
-    expect(parsePositions('none').positions).toEqual([]);
-  });
   const two = [['1', '2', '3'], ['a', 'b']];
   it('counts requests for the four modes', () => {
     expect(requestCount('sniper', 2, two)).toBe(6);

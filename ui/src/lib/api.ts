@@ -1,5 +1,5 @@
 // Typed client for the REST routes. Same origin, relative URLs.
-import type { Attack, AttackMode, AttackResult, Flow, FlowDetail, FlowQuery, InterceptItem, InterceptState, RepeaterTab, ReplaceRule, Scope, Settings, SitemapHost, Status, Target, WsMessage } from './types';
+import type { Attack, AttackDetail, AttackResult, AttackSetup, Flow, FlowDetail, FlowQuery, InterceptItem, InterceptState, RepeaterTab, ReplaceRule, Scope, Settings, SitemapHost, Status, Target, WsMessage } from './types';
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -40,16 +40,7 @@ function query(params: Record<string, unknown>): string {
   return s ? '?' + s : '';
 }
 
-export type AttackSpec = {
-  name: string;
-  target: Target;
-  template_b64: string;
-  mode: AttackMode;
-  payload_sets: string[][];
-  concurrency: number;
-  delay_ms: number;
-  update_content_length: boolean;
-};
+export type AttackSpec = AttackSetup & { payload_sets: string[][] };
 
 export const api = {
   status: () => call<Status>('GET', '/status'),
@@ -80,6 +71,7 @@ export const api = {
   setTabs: (t: RepeaterTab[], keepalive = false) => call<RepeaterTab[]>('PUT', '/repeater/tabs', t, undefined, keepalive),
   attacks: () => call<Attack[]>('GET', '/intruder/attacks'),
   startAttack: (s: AttackSpec) => call<Attack>('POST', '/intruder/attacks', s),
+  attack: (id: number) => call<AttackDetail>('GET', `/intruder/attacks/${id}`),
   results: (id: number, after_n = 0, limit = 1000) =>
     call<{ attack: Attack; results: AttackResult[] }>('GET', `/intruder/attacks/${id}/results` + query({ after_n, limit })),
   attackAction: (id: number, action: 'pause' | 'resume' | 'stop') => call<Attack>('POST', `/intruder/attacks/${id}/${action}`, {}),

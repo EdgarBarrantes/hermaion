@@ -21,6 +21,20 @@ const LINES = ['Control+Shift+k', 'Alt+ArrowUp', 'Alt+ArrowDown', 'Shift+Alt+Arr
 const TEXTS = ['a', ' ', 'Z', '§', 'é', '€', '😀', '\ufffd'];
 const OUTSIDE = ['x', 'A: 1\nB: 2\n', 'A: 1\r\n', '\n', '\0\x01', 'q\u2028'];
 
+/**
+ * Notes, in the page, how Chrome ran the composition under way, for the failure message. A
+ * second start, or an end before the last update, means something made Chrome commit early.
+ */
+const RECORD = `(() => {
+  const w = window;
+  if (!w.__ime) {
+    const caret = () => { const s = getSelection(); return s.anchorNode ? JSON.stringify(s.anchorNode.textContent.slice(0, 40)) + '@' + s.anchorOffset : 'none'; };
+    for (const type of ['compositionstart', 'compositionupdate', 'compositionend', 'beforeinput', 'focusout'])
+      document.addEventListener(type, (e) => w.__ime.push([type, e.inputType ?? '', JSON.stringify(e.data ?? ''), caret()].join(' ')), true);
+  }
+  w.__ime = [];
+})()`;
+
 const inside = (doc: string, p: number) => p > 0 && doc.slice(p - 1, p + 1) === '\r\n';
 const lineOf = (doc: string, p: number) => {
   const from = p === 0 ? 0 : doc.lastIndexOf('\n', p - 1) + 1;
@@ -164,9 +178,13 @@ function step(v: View): Step {
       },
     };
   }
+  // Chrome itself takes a combining mark that follows the composition along when the input
+  // method next changes it, in a textarea too. Nothing of ours, so no composing there.
+  if (/^\p{M}/u.test(v.doc.slice(v.to))) return { name: 'type a', run: () => t.text('a'), check: replaced('a') };
   return {
     name: 'compose',
     run: async () => {
+      await t.page.evaluate(RECORD);
       await t.compose('に');
       await t.compose('にほ');
       await t.text('日本');
@@ -181,42 +199,54 @@ it(`${SEQUENCES} random sequences of input events`, async () => {
   await t.page.waitForFunction(() => 'bench' in window);
   type Bench = { bench: { load(b: string): void; saved(): string } };
   const kinds = new Set<string>();
-  for (let i = 0; i < SEQUENCES; i++) {
-    const raw = i < CORPUS.length ? CORPUS[i] : ALL[rnd(ALL.length)];
-    await t.page.evaluate((b) => (window as unknown as Bench).bench.load(b), bytesToB64(raw));
-    await t.content('Editor').focus();
-    clip = null;
-    await t.setClipboard('');
-    const text = decodeWire(raw);
-    history = [text];
-    const log: string[] = [];
-    let before = await t.view('Editor');
-    expect(before.doc).toBe(text);
-    for (let k = 0; k < STEPS; k++) {
-      const s = step(before);
-      log.push(s.name);
-      await s.run();
-      // An input method's text and a drop arrive a moment later.
-      let after = await t.view('Editor');
-      if (/^(compose|drop|type)/.test(s.name)) for (const until = Date.now() + 2000; after.doc === before.doc && Date.now() < until; ) after = await t.view('Editor');
-      try {
+  console.log(`random input events: E2E_SEED=${start}`);
+  let i = 0;
+  let log: string[] = [];
+  let states = '';
+  let message = '';
+  try {
+    for (; i < SEQUENCES; i++) {
+      const raw = i < CORPUS.length ? CORPUS[i] : ALL[rnd(ALL.length)];
+      await t.page.evaluate((b) => (window as unknown as Bench).bench.load(b), bytesToB64(raw));
+      await t.content('Editor').focus();
+      clip = null;
+      await t.setClipboard('');
+      const text = decodeWire(raw);
+      message = text;
+      history = [text];
+      log = [];
+      states = '';
+      let before = await t.view('Editor');
+      expect(before.doc).toBe(text);
+      for (let k = 0; k < STEPS; k++) {
+        const s = step(before);
+        log.push(s.name);
+        await s.run();
+        // An input method's text and a drop arrive a moment later.
+        let after = await t.view('Editor');
+        if (/^(compose|drop|type)/.test(s.name)) for (const until = Date.now() + 2000; after.doc === before.doc && Date.now() < until; ) after = await t.view('Editor');
+        states = `before ${JSON.stringify(before)}\nafter  ${JSON.stringify(after)}`;
         s.check(before, after);
         for (const p of [after.anchor, after.head]) expect(inside(after.doc, p), 'cursor inside a CRLF').toBe(false);
         expect((await t.view('Viewer')).doc).toBe(text);
-      } catch (e) {
-        throw new Error(`E2E_SEED=${start}, sequence ${i} on ${JSON.stringify(text)}\nsteps: ${log.join(', ')}\nbefore ${JSON.stringify(before)}\nafter  ${JSON.stringify(after)}\n${(e as Error).message}`);
+        history.push(after.doc);
+        before = after;
+        kinds.add(s.name.split(' ')[0]);
       }
-      history.push(after.doc);
-      before = after;
-      kinds.add(s.name.split(' ')[0]);
+      log.push('leave the editor');
+      // And the text that left the editor is that document, as bytes.
+      await expect.poll(async () => unb64(await t.page.evaluate(() => (window as unknown as Bench).bench.saved()))).toBe(bytesToLatin1(encodeWire(before.doc)));
+      // The viewer has the focus once per sequence.
+      await t.content('Viewer').focus();
+      await t.keys(pick(DELETES), pick(LINES), 'Enter', 'Control+x');
+      await t.text('Z');
+      expect((await t.view('Viewer')).doc).toBe(text);
     }
-    // And the text that left the editor is that document, as bytes.
-    await expect.poll(async () => unb64(await t.page.evaluate(() => (window as unknown as Bench).bench.saved()))).toBe(bytesToLatin1(encodeWire(before.doc)));
-    // The viewer has the focus once per sequence.
-    await t.content('Viewer').focus();
-    await t.keys(pick(DELETES), pick(LINES), 'Enter', 'Control+x');
-    await t.text('Z');
-    expect((await t.view('Viewer')).doc).toBe(text);
+  } catch (e) {
+    // The seed and the step are first and last, so that neither end of a cut log loses them.
+    const where = `E2E_SEED=${start}, sequence ${i}, step ${log.length} (${log.at(-1) ?? 'load'})`;
+    if (log.at(-1) === 'compose') states += `\ncomposition events:\n  ${(await t.page.evaluate('window.__ime.join("\\n  ")')) as string}`;
+    throw new Error(`${where}\n${(e as Error).message}\non ${JSON.stringify(message)}\nsteps: ${log.join(', ')}\n${states}\nto run it again: E2E_SEED=${where.slice(9)}`, { cause: e });
   }
   expect(t.errors).toEqual([]);
   console.log(`seed ${start}: ${SEQUENCES} sequences of ${STEPS} steps, ${kinds.size} kinds of step`);

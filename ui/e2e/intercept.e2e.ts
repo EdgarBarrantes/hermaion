@@ -141,9 +141,9 @@ describe('lost events', () => {
     expect(asked.some((r) => r === 'GET /flows')).toBe(true);
   });
 
-  it('a refused socket says there are too many windows, and waits', async () => {
+  it.each([['closed with 4009', false], ['refused at the handshake', true]])('a socket %s says there are too many windows, and waits', async (_, refuse) => {
     await live();
-    await mock('full', { on: true });
+    await mock('full', { on: true, refuse });
     await footer().getByText(/too many Hermes windows open/).waitFor({ timeout: 15_000 });
     asked = [];
     await sleep(3000);
@@ -187,5 +187,24 @@ describe('a list row with a cut path', () => {
     await t.key('u');
     await expect.poll(async () => (await t.getClipboard()).endsWith('END')).toBe(true);
     expect((await t.getClipboard()).length).toBeGreaterThan(6000);
+  });
+});
+
+describe('Forward all from the command palette', () => {
+  it('sends the edited message as edited, not the original', async () => {
+    await live();
+    await mock('fill', { count: 2 });
+    await t.content('Held message').waitFor();
+    await t.clickEnd(1, 'Held message');
+    await t.text('EDITED');
+    const sent: { url: string; body: string }[] = [];
+    const see = (r: import('playwright-core').Request) => void (r.method() === 'POST' && r.url().includes('/api/intercept/') && sent.push({ url: new URL(r.url()).pathname, body: r.postData() ?? '' }));
+    t.page.on('request', see);
+    await t.key('Control+k');
+    await t.page.getByRole('textbox', { name: 'Command' }).fill('forward all');
+    await t.key('Enter');
+    await expect.poll(() => sent.map((s) => s.url.replace(/\d+/, 'N'))).toEqual(['/api/intercept/N/forward', '/api/intercept/forward_all']);
+    t.page.off('request', see);
+    expect(Buffer.from((JSON.parse(sent[0].body) as { raw_b64: string }).raw_b64, 'base64').toString()).toContain('EDITED\r\n');
   });
 });

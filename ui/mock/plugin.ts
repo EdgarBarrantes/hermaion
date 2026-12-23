@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createHash } from 'node:crypto';
 import type { Plugin } from 'vite';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { Attack, AttackResult, Flow, InterceptItem, Message, RepeaterTab, ReplaceRule, Scope, ServerEvent, Settings, SitemapHost, WsMessage } from '../src/lib/types';
+import type { Attack, AttackResult, AttackSetup, Flow, InterceptItem, Message, RepeaterTab, ReplaceRule, Scope, ServerEvent, Settings, SitemapHost, WsMessage } from '../src/lib/types';
 import { detailFor, int, makeFlow, message, requestMessage, rnd, wsFrames, type Stored } from './data.ts';
 
 export function mockBackend(): Plugin {
@@ -42,11 +42,12 @@ export function mockBackend(): Plugin {
   let passed = 0;
   /** Test controls: events not sent, handshakes refused. */
   let lose = 0;
-  let full = false;
+  /** How an events socket is turned away: closed with 4009, or refused at the handshake as before. */
+  let full: false | 'close' | 'refuse' = false;
   let churn: NodeJS.Timeout | undefined;
   const frames = new Map<number, WsMessage[]>();
   const framesOf = (f: Flow) => frames.get(f.id) ?? frames.set(f.id, wsFrames(f.id, f.ts)).get(f.id)!;
-  const attacks: { attack: Attack; results: AttackResult[]; timer?: NodeJS.Timeout; concurrency: number; make: (n: number) => { payloads: string[]; raw: Buffer } }[] = [];
+  const attacks: { attack: Attack; results: AttackResult[]; setup: AttackSetup | null; note: string | null; timer?: NodeJS.Timeout; concurrency: number; make: (n: number) => { payloads: string[]; raw: Buffer } }[] = [];
 
   const sockets = new Set<WebSocket>();
   const emit = (e: ServerEvent) => {
@@ -166,10 +167,21 @@ export function mockBackend(): Plugin {
     if (a.attack.state === 'done') clearInterval(a.timer);
   }
 
-  function makeAttack(spec: { name: string; target: Attack['target']; template_b64: string; mode: Attack['mode']; payload_sets: string[][]; concurrency: number; delay_ms: number }) {
-    const template = Buffer.from(spec.template_b64, 'base64').toString('latin1');
-    const parts = template.split('\xc2\xa7');
-    const positions = Math.floor(parts.length / 2);
+  /** Payloads above this (as JSON) are not stored. Tests lower it. */
+  let storable = 5 * 1024 * 1024;
+
+  function makeAttack(spec: AttackSetup & { payload_sets: string[][] | null }) {
+    if (/[^\x00-\x7f]/.test(spec.target.host)) return fail(400, 'target.host must be a host name (letters, digits, - . _; an international name in its xn-- form) or an IP address, without a port or path');
+    if (spec.target.host.startsWith('nope')) return fail(400, `cannot resolve ${spec.target.host} (the target): it has no address; nothing was sent`);
+    if (!spec.payload_sets) return fail(400, 'payload_sets is missing');
+    const template = Buffer.from(spec.template_b64, 'base64');
+    let end = 0;
+    for (const [from, to] of spec.positions) {
+      if (from < end || to < from || to > template.length) return fail(400, 'positions are out of order or outside the template');
+      end = to;
+    }
+    if (!spec.positions.length) return fail(400, 'positions is empty');
+    const positions = spec.positions.length;
     const sets = spec.payload_sets;
     const total = spec.mode === 'sniper' ? positions * sets[0].length : spec.mode === 'battering_ram' ? sets[0].length : spec.mode === 'pitchfork' ? Math.min(...sets.map((s) => s.length)) : sets.reduce((n, s) => n * s.length, 1);
     const make = (i: number) => {
@@ -183,11 +195,20 @@ export function mockBackend(): Plugin {
         let rest = i;
         payloads = [...sets].reverse().map((s) => { const v = s[rest % s.length]; rest = Math.floor(rest / s.length); return v; }).reverse();
       }
-      const raw = parts.map((p, k) => (k % 2 ? (payloads[(k - 1) / 2] === undefined ? p : Buffer.from(payloads[(k - 1) / 2]!).toString('latin1')) : p)).join('');
-      return { payloads: payloads.filter((p): p is string => p !== undefined), raw: Buffer.from(raw, 'latin1') };
+      const parts: Buffer[] = [];
+      let at = 0;
+      spec.positions.forEach(([from, to], k) => {
+        const p = payloads[k];
+        parts.push(template.subarray(at, from), p === undefined ? template.subarray(from, to) : Buffer.from(p));
+        at = to;
+      });
+      parts.push(template.subarray(at));
+      return { payloads: payloads.filter((p): p is string => p !== undefined), raw: Buffer.concat(parts) };
     };
-    const attack: Attack = { id: attacks.length + 1, name: spec.name, state: 'running', mode: spec.mode, target: spec.target, total, sent: 0, created: Date.now() };
-    const entry = { attack, results: [] as AttackResult[], concurrency: spec.concurrency, make, timer: undefined as NodeJS.Timeout | undefined };
+    const attack: Attack = { id: (attacks.at(-1)?.attack.id ?? 0) + 1, name: spec.name, state: 'running', mode: spec.mode, target: spec.target, total, sent: 0, created: Date.now() };
+    const stored = JSON.stringify(sets).length <= storable;
+    const setup: AttackSetup = { ...spec, payload_sets: stored ? sets : null };
+    const entry = { attack, results: [] as AttackResult[], setup, note: stored ? null : 'The payloads were too large to store (more than 5 MiB). Give them again to repeat this attack.', concurrency: spec.concurrency, make, timer: undefined as NodeJS.Timeout | undefined };
     attacks.push(entry);
     entry.timer = setInterval(() => step(entry), Math.max(150, spec.delay_ms));
     return attack;
@@ -262,10 +283,14 @@ export function mockBackend(): Plugin {
         holdNew();
         if (--left <= 0) clearInterval(churn);
       }, body.ms);
+    } else if (name === 'attacks') {
+      // For attacks from before setups were stored, and for payloads too large to store.
+      storable = body.storable ?? 5 * 1024 * 1024;
+      if (body.forget) for (const a of attacks) a.setup = null;
     } else if (name === 'lose') lose = body.events;
     else if (name === 'close') for (const ws of sockets) ws.close(body.code, 'events were lost: reload');
     else if (name === 'full') {
-      full = body.on;
+      full = body.on ? (body.refuse ? 'refuse' : 'close') : false;
       if (full) for (const ws of sockets) ws.close(1001);
     } else if (name === 'long-flow') {
       const s = makeFlow(nextId++, Date.now());
@@ -389,6 +414,7 @@ export function mockBackend(): Plugin {
         attacks.splice(i, 1);
         return { ok: true };
       }
+      if (method === 'GET' && !m[2]) return { attack: a.attack, setup: a.setup, payloads_note: a.note };
       if (m[2] === 'results') {
         const after = Number(q.get('after_n') ?? 0);
         return { attack: a.attack, results: a.results.filter((r) => r.n > after).slice(0, Number(q.get('limit') ?? 1000)) };
@@ -440,8 +466,9 @@ export function mockBackend(): Plugin {
       const wss = new WebSocketServer({ noServer: true });
       server.httpServer?.on('upgrade', (req, socket, head) => {
         if (req.url !== '/api/events') return;
-        if (full) return void socket.end('HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+        if (full === 'refuse') return void socket.end('HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
         wss.handleUpgrade(req, socket, head, (ws) => {
+          if (full) return ws.close(4009, 'too many windows');
           sockets.add(ws);
           ws.on('close', () => sockets.delete(ws));
         });
