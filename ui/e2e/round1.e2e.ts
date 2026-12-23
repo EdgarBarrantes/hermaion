@@ -208,7 +208,7 @@ describe('bug 18: smaller things', () => {
     void id;
     await api('/_mock/fill', 'POST', { count: 0 });
     await t.goto('/#intercept');
-    await t.page.getByText('Waiting for traffic').waitFor();
+    await t.page.getByText('its request will stop here').waitFor();
     await api('/_mock/long-held', 'POST', {});
     const box = button('Find');
     await box.waitFor();
@@ -240,7 +240,7 @@ describe('bug 18: smaller things', () => {
     expect(await t.page.getByText('No flows match').count()).toBe(0);
     await status.fill('599');
     await t.page.getByText('No flows match').waitFor();
-    await t.page.getByText('Select a request to read it.').waitFor({ timeout: 3000 });
+    await t.page.locator('.empty', { hasText: 'Select a row' }).waitFor({ timeout: 3000 });
   });
 
   it('the response meta line is shown whole', async () => {

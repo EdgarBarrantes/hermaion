@@ -117,6 +117,7 @@ async fn status(State(app): State<AppState>) -> ApiResult<Value> {
         "flows": flows,
         "storage": app.store.storage(),
         "ca_sha256": app.ca.sha256,
+        "lab": crate::lab::ports(&app),
     })))
 }
 

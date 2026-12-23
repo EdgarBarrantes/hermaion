@@ -102,10 +102,10 @@
     {#if !queue.length}
       <div class="empty">
         {#if held.state.enabled}
-          <p>Waiting for traffic. The next request through the proxy will stop here.</p>
+          <p>Waiting. Click something in the browser, and its request will stop here.</p>
         {:else}
           <p>Intercept is off, so traffic passes straight through.</p>
-          <p class="hint">Turn it on to hold each request before it reaches the server, change it, then forward or drop it.</p>
+          <button class="btn primary" onclick={toggleIntercept}>Turn intercept on</button>
         {/if}
       </div>
     {:else}

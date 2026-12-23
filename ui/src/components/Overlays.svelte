@@ -1,29 +1,32 @@
 <script lang="ts">
   import { app, go, SCREENS, toggleIntercept, toggleTheme, attempt } from '../state/app.svelte';
   import { api } from '../lib/api';
+  import { toggleGuide } from '../state/steps.svelte';
   import { newTab } from '../state/repeater.svelte';
   import { forwardEverything } from '../state/held.svelte';
 
   /** `words`: what else somebody may type to find it. */
   type Command = { label: string; key?: string; words?: string; run: () => void };
   const WORDS: Partial<Record<(typeof SCREENS)[number]['id'], string>> = {
+    start: 'help begin tutorial first steps lab course learn owasp',
     decoder: 'encode decode url base64 hex html jwt hash gzip compare diff',
     settings: 'certificate ca mcp match replace rules upstream timeouts theme',
     target: 'scope site map',
     history: 'requests flows traffic',
   };
   const commands: Command[] = [
-    ...SCREENS.map((s, i) => ({ label: `Go to ${s.label}`, key: `Alt ${i + 1}`, words: WORDS[s.id], run: () => go(s.id) })),
+    ...SCREENS.map((s, i) => ({ label: `Go to ${s.label}`, key: `Alt ${i}`, words: WORDS[s.id], run: () => go(s.id) })),
     { label: 'Turn intercept on or off', key: 'Alt I', run: toggleIntercept },
     { label: 'Forward all held messages', run: forwardEverything },
     { label: 'New Repeater tab', run: () => { go('repeater'); newTab(); } },
     { label: 'Launch proxied browser', run: () => attempt(api.launchBrowser()) },
     { label: 'Switch theme', words: 'light dark mode colour color', run: toggleTheme },
+    { label: 'Show or hide the guide', words: 'help explain', run: toggleGuide },
     { label: 'Show keyboard shortcuts', key: '?', run: () => (app.help = true) },
   ];
 
   const SHORTCUTS: [string, [string, string][]][] = [
-    ['Anywhere', [['Ctrl K', 'Command palette'], ['Alt 1 to 7', 'Switch screen (plain 1 to 7 outside fields, except in History)'], ['Alt I', 'Intercept on or off'], ['?', 'This sheet'], ['Esc', 'Close a menu or dialog']]],
+    ['Anywhere', [['Ctrl K', 'Command palette'], ['Alt 0 to 7', 'Switch screen (plain 0 to 7 outside fields, except in History)'], ['Alt I', 'Intercept on or off'], ['?', 'This sheet'], ['Esc', 'Close a menu or dialog']]],
     ['History', [['↑ ↓ or j k', 'Move'], ['/', 'Search'], ['r / i', 'Send to Repeater / Intruder'], ['c', 'Comment'], ['1 to 6, 0', 'Highlight, remove highlight'], ['u', 'Copy URL'], ['Del', 'Delete'], ['Enter', 'Actions menu'], ['Ctrl or Shift click', 'Mark several']]],
     ['Intercept', [['Ctrl Enter', 'Forward'], ['Alt D', 'Drop']]],
     ['Repeater', [['Ctrl Enter', 'Send'], ['Alt ← →', 'Previous or next send'], ['Alt N / Alt W', 'New tab / close tab']]],

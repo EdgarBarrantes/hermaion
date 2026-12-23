@@ -5,6 +5,8 @@
   import { toCurl } from '../lib/curl';
   import { hostKey, type SortKey } from '../lib/flowstore';
   import type { Flow, Highlight } from '../lib/types';
+  import OpenBrowser from '../components/OpenBrowser.svelte';
+  import { mark } from '../state/steps.svelte';
   import FlowPair from '../components/FlowPair.svelte';
   import Split from '../components/Split.svelte';
   import VirtualList from '../components/VirtualList.svelte';
@@ -70,6 +72,7 @@
 
   function select(f: Flow) {
     hist.selected = f.id;
+    mark('read');
   }
   function click(e: MouseEvent, f: Flow) {
     if (e.ctrlKey || e.metaKey) {
@@ -270,15 +273,29 @@
               {/snippet}
             </VirtualList>
             {#if count === 0 && !hist.loading}
-              <div class="empty over">
-                {#if filtering}No flows match these filters.{:else}No traffic yet. Launch the proxied browser from Settings, or point a client at {app.status?.proxy_addr ?? 'the proxy'}.{/if}
+              <div class={['empty over', { wide: !filtering }]}>
+                {#if filtering}No flows match these filters.{:else}
+                  <p>Nothing here yet. Open a browser, and what it sends shows up in this list.</p>
+                  <OpenBrowser />
+                {/if}
               </div>
             {/if}
           </div>
         </div>
       {/snippet}
       {#snippet b()}
-        <FlowPair flowId={hist.selected} rev={hist.selectedRev} id="history-pair" dir={stacked ? 'column' : 'row'} />
+        <div class="col">
+          {#if hist.selected !== null}
+            {const id = $derived(hist.selected)}
+            <div class="bar">
+              <span class="dim">Request {id}</span>
+              <button class="btn" title="Change it and send it again" onclick={() => sendToRepeater(id)}>Send to Repeater <kbd>r</kbd></button>
+              <button class="btn" title="Send it many times with different values" onclick={() => sendToIntruder(id)}>Send to Intruder <kbd>i</kbd></button>
+              <button class="btn plain" onclick={(e) => { const f = store.get(id); const at = e.currentTarget.getBoundingClientRect(); if (f) menu({ x: at.left, y: at.bottom }, f); }}>More actions</button>
+            </div>
+          {/if}
+          <div class="fill"><FlowPair flowId={hist.selected} rev={hist.selectedRev} id="history-pair" dir={stacked ? 'column' : 'row'} empty="Select a row to read the request and its response." /></div>
+        </div>
       {/snippet}
     </Split>
   </div>
@@ -294,5 +311,7 @@
   .partial { border-left: 3px solid var(--warn); font-size: 12px; }
   .chip { font: 12px var(--mono); }
   .over { position: absolute; top: 0; left: 0; pointer-events: none; }
+  .over.wide { pointer-events: auto; max-width: 720px; }
+  .over p { margin: 0 0 12px; }
   .table .thead button[tabindex='-1'] { cursor: default; }
 </style>

@@ -11,7 +11,7 @@
   import { applyChanges, requestLineProblem } from '../lib/requestline';
   import { sentKnowingly } from '../state/knowingly.svelte';
   import Split from '../components/Split.svelte';
-  import { app, ask, attempt, openMenu } from '../state/app.svelte';
+  import { app, ask, attempt, go, openMenu } from '../state/app.svelte';
   import { sendToIntruder } from '../state/intruder.svelte';
   import { closeTab, loadTabs, newTab, rep, requestForEditing, save, send, setUi, tabUi } from '../state/repeater.svelte';
 
@@ -150,8 +150,9 @@
   </div>
   {#if !tab}
     <div class="empty">
-      <p>No tabs yet. Open one here, or select a request in History and press <kbd>r</kbd>.</p>
-      <p class="hint">Repeater sends one request as often as you like, so you can change a value and compare the answers.</p>
+      <p>Nothing to send yet. Pick a request in History and choose <b>Send to Repeater</b>.</p>
+      <button class="btn primary" onclick={() => go('history')}>Go to History</button>
+      <button class="btn" onclick={() => newTab()}>Write a request yourself</button>
     </div>
   {:else if ui}
     <div class="bar">

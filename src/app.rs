@@ -32,6 +32,8 @@ pub struct App {
     pub intruder: Intruder,
     pub body_search: crate::api::BodySearch,
     pub tls: UpstreamTls,
+    /// The practice lab, once started.
+    pub lab: tokio::sync::Mutex<Option<crate::lab::Lab>>,
     /// Exchanges not finished yet: shutdown waits a moment for them.
     pub in_flight: AtomicUsize,
     /// Held while the scope changes, so that two changes cannot mix.
@@ -73,6 +75,7 @@ impl App {
             intruder: Intruder::new(store.next_attack),
             body_search: Default::default(),
             tls: UpstreamTls::new()?,
+            lab: Default::default(),
             budget: Budget::new(settings.record_memory()),
             in_flight: AtomicUsize::new(0),
             scope_change: Default::default(),

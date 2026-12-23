@@ -139,6 +139,9 @@ impl Hermaion {
         self.web.abort();
         let _ = self.stop.send(true);
         self.app.intruder.shutdown();
+        if let Some(lab) = self.app.lab.lock().await.take() {
+            lab.stop().await;
+        }
         self.app.intercept.configure(Some(false), None, None);
         let _ = self.proxy.await;
         let app = self.app.clone();

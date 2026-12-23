@@ -12,6 +12,7 @@ use super::{ApiError, ApiResult, AppState};
 use crate::actions::{self, ActionError, AttackSpec, Origin, SendRequest};
 use crate::browser;
 use crate::intruder::Opened;
+use crate::lab;
 use crate::model::{Attack, AttackResults, FlowDetail};
 
 pub fn routes() -> Router<AppState> {
@@ -25,6 +26,7 @@ pub fn routes() -> Router<AppState> {
         .route("/intruder/attacks/{id}/resume", post(resume))
         .route("/intruder/attacks/{id}/stop", post(stop))
         .route("/browser/launch", post(launch))
+        .route("/lab/start", post(lab_start))
 }
 
 impl From<ActionError> for ApiError {
@@ -109,6 +111,14 @@ async fn stop(State(app): State<AppState>, Path(id): Path<u64>) -> ApiResult<Att
 async fn remove(State(app): State<AppState>, Path(id): Path<u64>) -> ApiResult<Value> {
     actions::intruder_delete(&app, id).await?;
     Ok(Json(json!({ "ok": true })))
+}
+
+async fn lab_start(State(app): State<AppState>) -> ApiResult<lab::Ports> {
+    // Says what to install, so it is shown as it is.
+    if let Err(e) = lab::check_node("node").await {
+        return Err(ApiError(StatusCode::CONFLICT, format!("{e:#}")));
+    }
+    Ok(Json(lab::ensure(&app, lab::PORTS).await?))
 }
 
 #[derive(Deserialize, Default)]

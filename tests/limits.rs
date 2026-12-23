@@ -398,5 +398,5 @@ async fn a_full_project_counts_websocket_messages_only() {
     let page = env.get("/flows/1/ws").await;
     let m = &page["messages"];
     assert_eq!((&m[0]["len"], &m[0]["stored"]), (&json!(5), &json!(0)));
-    assert_eq!(m[1]["stored"], 14);
+    assert_eq!(m[1]["stored"], "said by Hermaion".len());
 }

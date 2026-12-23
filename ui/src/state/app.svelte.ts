@@ -3,8 +3,11 @@ import { api } from '../lib/api';
 import { connectEvents, type Connection } from '../lib/events';
 import type { Attack, InterceptStep, ServerEvent, Status, Storage } from '../lib/types';
 import { emptyQueue, QueueSync } from './queue';
+import { mark, sawFlow } from './steps.svelte';
 
+/** In the order of their shortcuts: Alt 0 is the first. */
 export const SCREENS = [
+  { id: 'start', label: 'Start' },
   { id: 'history', label: 'History' },
   { id: 'intercept', label: 'Intercept' },
   { id: 'target', label: 'Target' },
@@ -126,6 +129,7 @@ let projectKnown: (name: string) => void;
 /** The open project, once Hermaion has said. What this browser keeps is kept per project. */
 export const project = new Promise<string>((resolve) => (projectKnown = resolve));
 
+let settled = false;
 export async function loadStatus() {
   const s = await attempt(api.status());
   projectKnown(s?.project ?? 'default');
@@ -133,6 +137,10 @@ export async function loadStatus() {
     app.status = s;
     app.storage = s.storage ?? null;
     app.flowCount = s.flows;
+    if (s.flows) mark('browse');
+    // An empty project opens on the Start screen, unless the user already went somewhere.
+    else if (!settled && !location.hash) app.screen = 'start';
+    settled = true;
   }
 }
 
@@ -161,7 +169,10 @@ export function start(): () => void {
       let added = 0;
       for (const e of batch) {
         if (e.type === 'intercept.changed') steps.push(e);
-        else if (e.type === 'flow.new') added++;
+        else if (e.type === 'flow.new') {
+          added++;
+          sawFlow(e.flow.source);
+        }
         else if (e.type === 'storage.changed') app.storage = e.storage;
         else if (e.type === 'flows.cleared') {
           app.flowCount = added = 0;

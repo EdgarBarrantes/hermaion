@@ -6,6 +6,7 @@ import { chunksMissing, fromEditable, messageBytes, reframe, removeHeader, toEdi
 import type { HeldItem } from '../lib/types';
 import { app, attempt, dequeue, held, loadIntercept } from './app.svelte';
 import { Drafts, forwardAll } from './intercept';
+import { mark } from './steps.svelte';
 
 /** Edits are kept per held message until it leaves the queue. */
 export const drafts = new Drafts<EditableMessage>();
@@ -49,7 +50,10 @@ export const release = (it: HeldItem, kind: 'forward' | 'drop') =>
     // Inside an async function, so an edit that cannot be encoded is shown like any error.
     const run = async () => (kind === 'forward' ? api.forward(it.id, heldOutput(it)) : api.drop(it.id));
     const done = await attempt(run());
-    if (done) gone(it.id);
+    if (done) {
+      gone(it.id);
+      mark('hold');
+    }
     return done;
   });
 

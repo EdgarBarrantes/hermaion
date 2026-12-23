@@ -7,13 +7,16 @@
   import Intercept from './screens/Intercept.svelte';
   import Intruder from './screens/Intruder.svelte';
   import Repeater from './screens/Repeater.svelte';
+  import ScreenGuide from './components/ScreenGuide.svelte';
+  import Start from './screens/Start.svelte';
   import Settings from './screens/Settings.svelte';
   import Target from './screens/Target.svelte';
   import { app, held as hold, go, SCREENS, start, toggleIntercept, type ScreenId } from './state/app.svelte';
   import { reload } from './state/history.svelte';
+  import { STEPS, steps, toggleGuide } from './state/steps.svelte';
   import { passedNote } from './lib/format';
 
-  const views = { history: History, intercept: Intercept, target: Target, repeater: Repeater, intruder: Intruder, decoder: Decoder, settings: Settings };
+  const views = { start: Start, history: History, intercept: Intercept, target: Target, repeater: Repeater, intruder: Intruder, decoder: Decoder, settings: Settings };
   // A screen is built on first visit and then kept, so editors and scroll positions survive.
   let visited = $state<Partial<Record<ScreenId, boolean>>>({ history: true });
   $effect.pre(() => {
@@ -48,9 +51,9 @@
       consume();
       app.palette = !app.palette;
     } else if (app.ask || app.palette) return;
-    else if (e.altKey && /^Digit[1-7]$/.test(e.code)) {
+    else if (e.altKey && /^Digit[0-7]$/.test(e.code)) {
       consume();
-      go(SCREENS[Number(e.code.slice(5)) - 1].id);
+      go(SCREENS[Number(e.code.slice(5))].id);
     } else if (e.altKey && e.code === 'KeyI') {
       consume();
       toggleIntercept();
@@ -58,9 +61,9 @@
       if (e.key === '?') {
         consume();
         app.help = !app.help;
-      } else if (app.screen !== 'history' && /^[1-7]$/.test(e.key)) {
+      } else if (app.screen !== 'history' && /^[0-7]$/.test(e.key)) {
         consume();
-        go(SCREENS[Number(e.key) - 1].id);
+        go(SCREENS[Number(e.key)].id);
       }
     }
   }
@@ -79,12 +82,13 @@
       <span>Hermaion</span>
     </div>
     {#each SCREENS as s, i (s.id)}
-      <button class={[{ on: app.screen === s.id }]} aria-current={app.screen === s.id ? 'page' : undefined} title="{s.label} (Alt+{i + 1})" onclick={() => go(s.id)}>
+      <button class={[{ on: app.screen === s.id }]} aria-current={app.screen === s.id ? 'page' : undefined} title="{s.label} (Alt+{i})" onclick={() => go(s.id)}>
         {s.label}
         {#if s.id === 'intercept' && held}<b>{held}</b>{/if}
       </button>
     {/each}
     <span class="grow"></span>
+    {#if app.screen !== 'start'}<button aria-pressed={steps.guide} onclick={toggleGuide} title="Explain each screen">Guide</button>{/if}
     <button onclick={() => (app.palette = true)} title="Command palette (Ctrl+K)">Commands</button>
     <button onclick={() => (app.help = true)} title="Keyboard shortcuts (?)">Keys</button>
   </nav>
@@ -95,7 +99,10 @@
       {#each SCREENS as s (s.id)}
         {#if visited[s.id]}
           {const View = $derived(views[s.id])}
-          <div class={['screen', { hidden: app.screen !== s.id }]}><View /></div>
+          <div class={['screen', { hidden: app.screen !== s.id }]}>
+            {#if s.id !== 'start'}<ScreenGuide screen={s.id} />{/if}
+            <div class="view"><View /></div>
+          </div>
         {/if}
       {/each}
     </div>
@@ -108,6 +115,7 @@
     {#if held}<button class="chip alert" onclick={() => go('intercept')}>{held} held, waiting for you</button>{/if}
     {#if passed}<button class="chip passed" onclick={() => go('intercept')}>{passedNote(passed)}</button>{/if}
     {#if app.storage?.full}<span role="alert"><button class="chip alert" onclick={() => go('settings')}>Project is full: new bodies are not stored. Delete flows or raise the limit in Settings.</button></span>{/if}
+    {#if steps.done.length < STEPS.length && app.screen !== 'start'}<button class="chip" onclick={() => go('start')}>First steps: {steps.done.length} of {STEPS.length}</button>{/if}
     <span class="wire" title="Latest responses, coloured by status class" aria-hidden="true">
       {#each app.wire as w, i (i)}<i class={w.cls}></i>{/each}
     </span>
@@ -128,8 +136,9 @@
   nav b { background: var(--held); color: var(--bg); border-radius: 8px; padding: 0 5px; font-size: 11px; }
   main { grid-area: main; position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   .screens { flex: 1; position: relative; min-height: 0; }
-  .screen { position: absolute; inset: 0; }
-  .hidden { display: none; }
+  .screen { position: absolute; inset: 0; display: flex; flex-direction: column; }
+  .view { flex: 1; min-height: 0; position: relative; }
+  .screen.hidden { display: none; }
   footer { grid-area: foot; display: flex; align-items: center; gap: 16px; padding: 0 10px; background: var(--panel); border-top: 1px solid var(--line); font-size: 12px; white-space: nowrap; overflow: hidden; }
   .holding footer { border-top: 2px solid var(--held); }
   .holding main::after { content: ''; position: absolute; inset: 0 0 auto 0; height: 2px; background: var(--held); }

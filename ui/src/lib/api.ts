@@ -1,5 +1,5 @@
 // Typed client for the REST routes. Same origin, relative URLs.
-import type { Attack, AttackDetail, AttackResult, AttackSetup, Flow, FlowDetail, FlowQuery, InterceptItem, InterceptState, RepeaterTab, ReplaceRule, Scope, Settings, SitemapHost, Status, Target, WsMessage } from './types';
+import type { LabPorts, Attack, AttackDetail, AttackResult, AttackSetup, Flow, FlowDetail, FlowQuery, InterceptItem, InterceptState, RepeaterTab, ReplaceRule, Scope, Settings, SitemapHost, Status, Target, WsMessage } from './types';
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -80,6 +80,7 @@ export const api = {
   /** Not in the contract yet: a Hermaion without it answers 404 or 405. */
   renameAttack: (id: number, name: string) => call<Attack>('PATCH', `/intruder/attacks/${id}`, { name }),
   deleteAttack: (id: number) => call<{ ok: boolean }>('DELETE', `/intruder/attacks/${id}`),
+  startLab: () => call<LabPorts>('POST', '/lab/start'),
   launchBrowser: (url?: string) => call<{ ok: boolean; pid: number }>('POST', '/browser/launch', url ? { url } : {}),
   settings: () => call<Settings>('GET', '/settings'),
   setSettings: (s: Settings) => call<Settings>('PUT', '/settings', s),

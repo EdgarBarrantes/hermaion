@@ -289,7 +289,7 @@ All under `/api`, JSON in and out, errors as `{ "error": "text" }` with a 4xx/5x
 
 | Method and path | Body or query | Returns |
 |---|---|---|
-| GET `/status` | | `{ version, project, proxy_addr, app_addr, intercept: {enabled, responses, queued}, flows, storage: Storage, ca_sha256 }` |
+| GET `/status` | | `{ version, project, proxy_addr, app_addr, intercept: {enabled, responses, queued}, flows, storage: Storage, ca_sha256, lab: { http, https } or null }` (`lab`: the ports of the practice lab while it runs) |
 | GET `/flows` | `limit` (default 200, max 1000), `before_id`, `after_id`, `q`, `scope_only`, `source`, `method`, `status` (`200`, `4xx`), `host`, `mime`, `search_bodies` | `{ flows: Flow[], total }` newest first |
 | GET `/flows/{id}` | `decode` | `FlowDetail` |
 | PATCH `/flows/{id}` | `{ comment?, highlight? }` | `Flow` |
@@ -314,6 +314,7 @@ All under `/api`, JSON in and out, errors as `{ "error": "text" }` with a 4xx/5x
 | DELETE `/intruder/attacks/{id}` | | `{ ok }` |
 | GET `/ca.pem`, `/ca.der` | | the root certificate (never the key) |
 | POST `/browser/launch` | `{ url? }` | `{ ok, pid }` Chrome with its own profile, the proxy set, the CA trusted for that profile only |
+| POST `/lab/start` | | `{ http, https }`: the ports of the practice lab, started unless it runs. 409 with what to install when Node.js is missing |
 | GET, PUT `/settings` | `{ upstream_proxy, verify_upstream_tls, max_body_mb (0-512, default 10), record_memory_mb (1-65536, default 256), max_project_mb (default 4096, 0 = no limit), intercept_skip_mime: string[], max_proxy_connections (1-65536, default 512), client_idle_timeout_s (120), head_timeout_s (30), connect_timeout_s (15), response_timeout_s (120), body_idle_timeout_s (300) }` (the five timeouts are in seconds, 0 = no limit, see "Timeouts") | same |
 
 Intruder template: positions are given in one of two ways.

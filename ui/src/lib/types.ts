@@ -163,7 +163,11 @@ export type Status = {
   flows: number;
   storage?: Storage;
   ca_sha256: string;
+  /** The practice lab, while it runs. */
+  lab?: LabPorts | null;
 };
+
+export type LabPorts = { http: number; https: number };
 
 export type SitemapPath = {
   path: string;

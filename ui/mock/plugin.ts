@@ -359,7 +359,7 @@ export function mockBackend(): Plugin {
     let m: RegExpExecArray | null;
     const at = `${method} ${path}`;
     if (method === 'POST' && path.startsWith('/_mock/')) return control(path.slice(7), body);
-    if (at === 'GET /status') return { version: '0.1.0-mock', project: 'default', proxy_addr: '127.0.0.1:9080', app_addr: '127.0.0.1:9081', intercept: { enabled: intercept.enabled, responses: intercept.responses, queued: queue.length }, flows: flows.length, storage, ca_sha256: createHash('sha256').update('mock ca').digest('hex') };
+    if (at === 'GET /status') return { version: '0.1.0-mock', project: 'default', proxy_addr: '127.0.0.1:9080', app_addr: '127.0.0.1:9081', intercept: { enabled: intercept.enabled, responses: intercept.responses, queued: queue.length }, flows: flows.length, storage, ca_sha256: createHash('sha256').update('mock ca').digest('hex'), lab: null };
     if (at === 'GET /flows') return list(q);
     if (at === 'DELETE /flows') {
       const ids: number[] | undefined = body?.ids ?? q.get('ids')?.split(',').map(Number);
@@ -469,6 +469,7 @@ export function mockBackend(): Plugin {
       emit({ type: 'intruder.progress', attack: a.attack, result: null });
       return a.attack;
     }
+    if (at === 'POST /lab/start') return { http: 9082, https: 9083 };
     if (at === 'POST /browser/launch') return { ok: true, pid: 4242 };
     return fail(404, `No route ${at}`);
   }

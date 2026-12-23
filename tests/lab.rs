@@ -118,3 +118,49 @@ fn nohup_still_works() {
     kill("TERM", child.id()).unwrap();
     assert!(child.wait().unwrap().success());
 }
+
+/// The button on the Start screen: once started, the same lab answers, and it ends with Hermaion.
+#[tokio::test]
+async fn the_api_starts_it_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let any = "127.0.0.1:0".parse().unwrap();
+    let running = hermaion::Hermaion::start(hermaion::Config {
+        project: "default".into(),
+        data_dir: dir.path().into(),
+        proxy_addr: any,
+        app_addr: any,
+        allow_remote: false,
+    })
+    .await
+    .unwrap();
+    let port = running.app.app_addr.port();
+    let call = move |method: &'static str, path: &'static str, header: &'static str| {
+        tokio::task::spawn_blocking(move || {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(
+                s,
+                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{header}Content-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).unwrap();
+            out
+        })
+    };
+    const OURS: &str = "X-Hermaion: 1\r\n";
+    let refused = call("POST", "/api/lab/start", "").await.unwrap();
+    assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
+    let before = call("GET", "/api/status", OURS).await.unwrap();
+    assert!(before.contains("\"lab\":null"), "{before}");
+    let first = call("POST", "/api/lab/start", OURS).await.unwrap();
+    assert!(first.starts_with("HTTP/1.1 200"), "{first}");
+    let body = |r: &str| r.split("\r\n\r\n").nth(1).unwrap().to_string();
+    let again = call("POST", "/api/lab/start", OURS).await.unwrap();
+    assert_eq!(body(&first), body(&again));
+    let after = call("GET", "/api/status", OURS).await.unwrap();
+    assert!(after.contains(&body(&first)), "{after}");
+    let lab = hermaion::lab::ports(&running.app).unwrap().http;
+    assert!(get(lab, "/learn").starts_with("HTTP/1.1 200 "));
+    running.shutdown().await;
+    assert!(closed(lab));
+}

@@ -84,23 +84,19 @@ async fn main() -> Result<()> {
         "proxy  {}\nui     {url}\nCA     {url}api/ca.pem",
         app.proxy_addr
     );
-    let lab = match learn {
-        None => None,
-        Some(windows) => {
-            let lab = hermaion::lab::start(&app.data_dir, hermaion::lab::PORTS)
-                .await
-                .context("starting the practice lab")?;
-            let course = format!("http://127.0.0.1:{}/learn", lab.http);
-            let _ = writeln!(
-                std::io::stdout(),
-                "course {course}\n\nCtrl-C stops all of it."
-            );
-            if windows && let Err(e) = hermaion::browser::launch(app, Some(&course)).await {
-                tracing::warn!("the course did not open ({e}); open {course} yourself");
-            }
-            Some(lab)
+    if let Some(windows) = learn {
+        let lab = hermaion::lab::ensure(app, hermaion::lab::PORTS)
+            .await
+            .context("starting the practice lab")?;
+        let course = format!("http://127.0.0.1:{}/learn", lab.http);
+        let _ = writeln!(
+            std::io::stdout(),
+            "course {course}\n\nCtrl-C stops all of it."
+        );
+        if windows && let Err(e) = hermaion::browser::launch(app, Some(&course)).await {
+            tracing::warn!("the course did not open ({e}); open {course} yourself");
         }
-    };
+    }
     if (cli.open || learn == Some(true))
         && let Err(e) = hermaion::browser::open_ui(app).await
     {
@@ -119,9 +115,6 @@ async fn main() -> Result<()> {
         r = tokio::signal::ctrl_c() => r?,
         _ = term.recv() => {}
         _ = async { hangup.as_mut().unwrap().recv().await }, if hangup.is_some() => {}
-    }
-    if let Some(lab) = lab {
-        lab.stop().await;
     }
     running.shutdown().await;
     // Not left waiting for a name lookup or a search still on its thread.

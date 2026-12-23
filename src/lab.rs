@@ -8,9 +8,11 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use rust_embed::RustEmbed;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdout, Command};
+
+use crate::app::App;
 
 /// Tried first, so that the lab's address, and a scope made for it, stay the same.
 pub const PORTS: (u16, u16) = (9082, 9083);
@@ -22,10 +24,10 @@ const START: Duration = Duration::from_secs(15);
 #[folder = "lab"]
 struct Files;
 
-#[derive(Deserialize)]
-struct Ports {
-    http: u16,
-    https: u16,
+#[derive(Deserialize, Serialize, Clone, Copy)]
+pub struct Ports {
+    pub http: u16,
+    pub https: u16,
 }
 
 pub struct Lab {
@@ -37,6 +39,14 @@ pub struct Lab {
 }
 
 impl Lab {
+    fn running(&mut self) -> Option<Ports> {
+        let ports = Ports {
+            http: self.http,
+            https: self.https,
+        };
+        matches!(self.child.try_wait(), Ok(None)).then_some(ports)
+    }
+
     /// Ends the lab. It also ends by itself when this process does, however that happens.
     pub async fn stop(mut self) {
         let _ = self.child.kill().await;
@@ -78,6 +88,22 @@ fn unpack(dir: &Path) -> Result<()> {
         std::fs::write(&path, file.data).with_context(|| format!("writing {}", path.display()))?;
     }
     Ok(())
+}
+
+/// The addresses of this app's lab, which is started unless it runs. `ports` are tried first.
+pub async fn ensure(app: &App, ports: (u16, u16)) -> Result<Ports> {
+    let mut lab = app.lab.lock().await;
+    if let Some(ports) = lab.as_mut().and_then(Lab::running) {
+        return Ok(ports);
+    }
+    lab.insert(start(&app.data_dir, ports).await?)
+        .running()
+        .context("the lab stopped at once")
+}
+
+/// `None` when it does not run, or is only starting.
+pub fn ports(app: &App) -> Option<Ports> {
+    app.lab.try_lock().ok()?.as_mut()?.running()
 }
 
 /// Starts the lab on `ports`, or on free ones if those are taken.
