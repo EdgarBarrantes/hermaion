@@ -1,0 +1,5 @@
+# Known false positives, by gitleaks fingerprint.
+# Sample WebSocket header, the MD5 of the word password, and a made-up JWT in the mock data.
+5a93c127ae0d3ef2291eace254019ba5eb16a1c8:tests/guard.rs:generic-api-key:43
+5a93c127ae0d3ef2291eace254019ba5eb16a1c8:tests/mcp.rs:generic-api-key:682
+44e3187e7d16bf83c26df875d471d15f6d637f6e:ui/mock/data.ts:jwt:127

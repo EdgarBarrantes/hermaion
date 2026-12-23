@@ -1,0 +1,6 @@
+#!/bin/sh
+# Refuse a commit whose staged changes contain a secret (token, key, password).
+# Enabled per clone with: git config core.hooksPath .githooks
+# False positive: add the finding's fingerprint to .gitleaksignore (never the secret itself).
+command -v gitleaks >/dev/null 2>&1 || { echo "pre-commit: gitleaks not installed; commit refused" >&2; exit 1; }
+exec gitleaks git --pre-commit --staged --redact --no-banner -v

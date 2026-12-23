@@ -20,8 +20,9 @@
 - **One binary, nothing to configure.** The proxy, the UI and the MCP server start together.
 - **Fast.** 50,000 recorded requests in about 14 seconds, using 32 MB of memory. Attacks run at
   several thousand requests per second. It restarts in well under a second.
-- **Your bytes, exactly.** What you type is what goes on the wire: bare line feeds, duplicate
-  headers, conflicting lengths. That is what request smuggling practice needs.
+- **Your bytes, exactly, over HTTP/1.1.** What you type is what goes on the wire: bare line feeds,
+  duplicate headers, conflicting lengths. That is what request smuggling practice needs. HTTP/2
+  requests are tidied up before they are sent.
 - **Built to learn on.** It ships with a practice lab of 24 vulnerable exercises, each with a
   flag to capture.
 - **Works with AI assistants.** Claude Code, or any MCP client, can read your history and send
@@ -29,6 +30,24 @@
 - **Private.** Everything listens on localhost. No account, no telemetry, no cloud.
 
 > Use Hermes only on the practice lab and on systems you are allowed to test.
+
+## A note on what this is
+
+Hermes was built for fun and to try things out. It works, but it is a small personal project and
+does not aim to match the full toolkits: it has no vulnerability scanner, no extensions, no
+out-of-band testing, and runs on Linux only. If you need a full-featured tool, use one of these:
+
+| Tool | Cost and license | Scanner | Extensions | AI (MCP) | Choose it for |
+|---|---|---|---|---|---|
+| [Burp Suite Professional](https://portswigger.net/burp/pro) | Paid, proprietary | Yes | Yes | Built in | Professional testing; the industry standard |
+| [Burp Suite Community](https://portswigger.net/burp/communitydownload) | Free, proprietary | No | Yes | Through an extension | Learning, with the free Web Security Academy |
+| [ZAP](https://www.zaproxy.org) | Free, Apache-2.0 | Yes | Yes | Official add-on (alpha) | Automated scans and CI |
+| [Open Suite](https://github.com/open-web-security/open-suite) | Free, AGPL-3.0 | Yes, the ZAP engine | Yes | Built in | A complete open source toolkit in one app |
+| [Caido](https://caido.io) | Free tier with limits, paid plans, proprietary | Not built in | Yes | Official skill, community server | A light, modern interface for manual testing |
+| **Hermes** | Free, AGPL-3.0 | No | No | Built in | Tinkering, and the practice lab that comes with it |
+
+Compared in December 2026 from each project's own pages and general knowledge, not from
+side-by-side tests. These tools change quickly, so check their sites.
 
 ## What is inside
 
@@ -166,7 +185,21 @@ unprivileged user namespaces (on by default on most distributions).
 - `src/` is the Rust backend, `crates/hermes-sender/` the library that sends raw requests,
   `ui/` the Svelte interface, `lab/` the practice target.
 
+## Before you commit
+
+Turn on the hooks that refuse a commit or a push containing a secret. They need
+[gitleaks](https://github.com/gitleaks/gitleaks):
+
+```sh
+git config core.hooksPath .githooks
+```
+
 ## Status
 
 Version 0.1, Linux only, in active development. Planned next: reading attack results by
 content, a JWT workbench, a larger lab, and an installer.
+
+## License
+
+Copyright (C) 2026 Edgar Barrantes. Free software under the GNU Affero General Public License,
+version 3 or later: see [LICENSE](LICENSE).

@@ -1,0 +1,18 @@
+#!/bin/sh
+# Refuse a push if any commit the remote does not have yet contains a secret.
+# This catches what pre-commit missed: commits made without the hook, or from elsewhere.
+# Enabled per clone with: git config core.hooksPath .githooks
+# False positive: add the finding's fingerprint to .gitleaksignore (never the secret itself).
+command -v gitleaks >/dev/null 2>&1 || { echo "pre-push: gitleaks not installed; push refused" >&2; exit 1; }
+remote=$1
+while read -r _ local_sha _ _; do
+    case $local_sha in
+        *[!0]*) ;;
+        *) continue ;; # all zeros: a branch is being deleted
+    esac
+    gitleaks git --redact --no-banner -v \
+        --log-opts="--diff-merges=first-parent $local_sha --not --remotes=$remote" </dev/null || {
+        echo "pre-push: secret found (or the scan failed); push refused" >&2
+        exit 1
+    }
+done
