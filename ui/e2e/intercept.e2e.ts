@@ -156,8 +156,8 @@ describe('lost events', () => {
 
 describe('WebSocket frames', () => {
   it('a clipped frame opens whole, a cut one says so, a note stands apart', async () => {
-    const { flows } = await api<{ flows: { id: number; is_websocket: boolean; path: string }[] }>('/flows?q=room%3Dlobby');
-    const flow = flows.find((f) => f.is_websocket)!;
+    // Its own: another file may have deleted the examples.
+    const flow = await mock<{ id: number }>('chat');
     await live('/#history');
     await t.page.getByRole('searchbox', { name: 'Search' }).fill('room=lobby');
     await t.page.locator(`[data-id="${flow.id}"]`).click();

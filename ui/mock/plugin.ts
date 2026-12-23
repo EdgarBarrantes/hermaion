@@ -29,7 +29,8 @@ export function mockBackend(): Plugin {
     detailFor(s);
   };
   special({ host: 'shop.lab.local', method: 'GET', path: '/admin/reports/0/export', mime: 'binary', req_len: 0 }, 'json');
-  special({ host: 'chat.lab.local', method: 'GET', path: '/socket?room=lobby', status: 101, is_websocket: true, mime: 'text', req_len: 0 }, 'text');
+  const chat = () => special({ host: 'chat.lab.local', method: 'GET', path: '/socket?room=lobby', status: 101, is_websocket: true, mime: 'text', req_len: 0 }, 'text');
+  chat();
   special({ host: 'shop.lab.local', method: 'POST', path: '/login', mime: 'html', req_len: 60, edited: true, highlight: 'orange', comment: 'try SQL injection on username' }, 'html');
   special({ host: 'api.shop.lab.local', method: 'GET', path: '/api/v1/users/12', mime: 'json', req_len: 0 }, 'json');
 
@@ -290,6 +291,9 @@ export function mockBackend(): Plugin {
       full = false;
       narrows = true;
       seq++;
+    } else if (name === 'chat') {
+      chat();
+      return { id: nextId - 1 };
     } else if (name === 'fill') {
       intercept.enabled = true;
       changed_(null, []);
