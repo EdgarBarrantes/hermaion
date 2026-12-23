@@ -17,7 +17,7 @@
 
 ## Why Hermes
 
-- **One binary, nothing to configure.** The proxy, the UI and the MCP server start together.
+- **One binary, nothing to configure once built.** The proxy, the UI and the MCP server start together.
 - **Fast.** 50,000 recorded requests in about 14 seconds, using 32 MB of memory. Attacks run at
   several thousand requests per second. It restarts in well under a second.
 - **Your bytes, exactly, over HTTP/1.1.** What you type is what goes on the wire: bare line feeds,
@@ -27,7 +27,8 @@
   flag to capture.
 - **Works with AI assistants.** Claude Code, or any MCP client, can read your history and send
   requests, but only inside the scope you set.
-- **Private.** Everything listens on localhost. No account, no telemetry, no cloud.
+- **Private.** Everything listens on localhost unless you open the proxy to other machines
+  yourself. No account, no telemetry, no cloud.
 
 > Use Hermes only on the practice lab and on systems you are allowed to test.
 
@@ -112,14 +113,17 @@ It prints the two ports it listens on, for example `{"http":43685,"https":45669}
 3. Back in Hermes, **History** fills with the requests you made.
 
 Prefer your own browser? Set its HTTP and HTTPS proxy to `127.0.0.1:9080` and install the
-certificate from http://127.0.0.1:9081/api/ca.pem.
+certificate from http://127.0.0.1:9081/api/ca.pem. Browsers often skip the proxy for local
+addresses, so the lab may not show up in History: [lab/README.md](lab/README.md#run) has the
+setting to change.
 
 ## Your first exercise, in five minutes
 
 A login that can be bypassed with SQL injection:
 
-1. In Hermes, go to **Intercept** and turn it on.
-2. In the lab, open **Login**, type any username and password, and submit.
+1. In the lab, open **Login**.
+2. In Hermes, go to **Intercept** and turn it on. Then type any username and password in the lab
+   and submit.
 3. The request is now held in Hermes. Change the body to `username=admin'--&password=x`.
 4. Press **Ctrl+Enter** to forward it.
 5. The lab answers with a flag. Turn Intercept off again.
@@ -139,12 +143,13 @@ Then ask, for example, "look at what I just browsed and tell me what is worth te
 assistant can read everything in your history. It can send requests only to hosts you have put
 in scope, and Hermes refuses the rest. The tools are described in [docs/MCP.md](docs/MCP.md).
 
-Clients that speak MCP over stdio can use `hermes mcp` as the command.
+Clients that speak MCP over stdio can use `hermes mcp` as the command, with the full path to
+`target/release/hermes`.
 
 ## Options
 
 ```sh
-hermes --help
+./target/release/hermes --help
 ```
 
 | Option | Default | Meaning |
@@ -152,12 +157,14 @@ hermes --help
 | `--open` | off | Open the UI in a browser window |
 | `--project <name>` | `default` | Keep separate history, scope and rules per project |
 | `--proxy-addr <addr>` | `127.0.0.1:9080` | Where the proxy listens |
-| `--app-addr <addr>` | `127.0.0.1:9081` | Where the UI, API and MCP listen |
+| `--app-addr <addr>` | `127.0.0.1:9081` | Where the UI, API and MCP listen (this machine only) |
+| `--allow-remote` | off | Let `--proxy-addr` be an address other machines can reach. The proxy has no password, so use it only on a network you trust |
 | `--data-dir <dir>` | `~/.local/share/hermes` | Where projects and the certificate are kept |
 
 ## Safe by design
 
-- The UI, API and MCP server listen on localhost only, and that cannot be changed.
+- The UI, API and MCP server listen on localhost only, and that cannot be changed. The proxy does
+  too, unless you start Hermes with `--allow-remote`.
 - Requests an assistant sends over MCP are refused unless the target is in your scope.
 - Traffic shown to an assistant is marked as untrusted data, so text planted in a web page is
   not taken for an instruction.
@@ -175,7 +182,8 @@ node --test lab/                                    # practice lab
 ```
 
 `pnpm e2e` drives Chrome inside a network namespace that has no internet access, so it needs
-unprivileged user namespaces (on by default on most distributions).
+unprivileged user namespaces. Ubuntu 23.10 and later restrict them by default, so the browser
+tests may fail there until you allow them.
 
 ## For developers
 
@@ -196,8 +204,7 @@ git config core.hooksPath .githooks
 
 ## Status
 
-Version 0.1, Linux only, in active development. Planned next: reading attack results by
-content, a JWT workbench, a larger lab, and an installer.
+Version 0.1, Linux only.
 
 ## License
 
