@@ -142,9 +142,13 @@ EOF
 }
 
 package() {
+  # Panic messages name source files: without this, by their path on the computer that built it.
+  RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/build"
+  export RUSTFLAGS
   build
+  if grep -qaF "$HOME/" "$BUILT"; then die "the program still holds paths of this computer"; fi
   out=$NAME-linux-$(uname -m)
-  tar -czf "$HERE/$out.tar.gz" --transform "s,^,$out/," \
+  tar -czf "$HERE/$out.tar.gz" --owner=0 --group=0 --numeric-owner --transform "s,^,$out/," \
     -C "$(dirname "$BUILT")" "$NAME" -C "$HERE" install.sh LICENSE
   (cd "$HERE" && sha256sum "$out.tar.gz" > "$out.tar.gz.sha256")
   say "Made $HERE/$out.tar.gz. On the other computer: unpack it and run ./install.sh"
