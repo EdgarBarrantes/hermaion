@@ -19,3 +19,10 @@ export function time(ts: number): string {
 export const statusClass = (s: number | null | undefined) => (s ? `s${Math.floor(s / 100)}` : 's0');
 
 export const passedNote = (n: number) => `${n.toLocaleString()} ${n === 1 ? 'message' : 'messages'} passed without being held because the queue was full`;
+
+/** A flow's `error` that starts with `note: ` is no failure: the exchange completed. */
+export const noteOf = (error: string | null | undefined) => (error?.startsWith('note: ') ? 'Note: ' + error.slice(6) : '');
+export const failureOf = (error: string | null | undefined) => (error && !error.startsWith('note: ') ? error : '');
+
+export const REUSED = 'Answered on a connection that had carried an earlier request';
+export const RETRIED = 'Sent twice: a kept connection was dead, so the server may have seen this request twice';

@@ -9,6 +9,7 @@
   import VirtualList from '../components/VirtualList.svelte';
   import { app, attempt, go, listen, openMenu, toast } from '../state/app.svelte';
   import { hist, reload } from '../state/history.svelte';
+  import { editScope } from '../state/scope.svelte';
   import { sendToIntruder } from '../state/intruder.svelte';
   import { sendToRepeater } from '../state/repeater.svelte';
 
@@ -41,15 +42,15 @@
     open = next;
   }
   function showInHistory(n: Node) {
-    Object.assign(hist.query, { host: n.host.host, q: n.depth ? n.path : '', method: '', status: '', mime: '', source: '', scope_only: false, search_bodies: false });
+    const host = n.host.host.includes(':') && !n.host.host.startsWith('[') ? `[${n.host.host}]` : n.host.host;
+    const port = n.host.port === (n.host.scheme === 'https' ? 443 : 80) ? '' : `:${n.host.port}`;
+    Object.assign(hist.query, { hide_source: '', hide_host: '', host: host + port, q: n.depth ? n.path : '', method: '', status: '', mime: '', source: '', scope_only: false, search_bodies: false });
     reload();
     go('history');
   }
   async function addRule(n: Node, kind: 'include' | 'exclude') {
-    const scope = await attempt(api.scope());
-    if (!scope) return;
-    scope[kind].push({ enabled: true, scheme: n.host.scheme, host: n.host.host, port: n.host.port, path_prefix: n.depth ? n.path : '' });
-    if (await attempt(api.setScope(scope))) {
+    const rule = { enabled: true, scheme: n.host.scheme, host: n.host.host, port: n.host.port, path_prefix: n.depth ? n.path : '' };
+    if (await editScope((scope) => scope[kind].push(rule))) {
       toast(`${n.host.host}${n.depth ? n.path : ''} ${kind === 'include' ? 'added to' : 'excluded from'} scope`);
       stale = true;
       load();

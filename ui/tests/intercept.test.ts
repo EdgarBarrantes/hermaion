@@ -25,5 +25,7 @@ describe('intercept drafts', () => {
     expect(drafts.get(bare(1))).toBe('one');
     expect(drafts.item(1)!.message.raw_b64).toBe('b3JpZw==');
     expect(sameHeld(bare(1), bare(2))).toBe(false);
+    // The same ids after a restart, for a request of another time.
+    expect(sameHeld(bare(1), { ...bare(1), summary: { ts: 2 } as any })).toBe(false);
   });
 });

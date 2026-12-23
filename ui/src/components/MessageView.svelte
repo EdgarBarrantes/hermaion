@@ -102,14 +102,15 @@
         <button role="tab" aria-selected={effective === id} class={[{ on: effective === id }]} disabled={!!parts?.binary && (id === 'pretty' || id === 'raw')} onclick={() => pick(id)}>{label}</button>
       {/each}
     </div>
-    <span class="grow dim mono extra" title={extra}>{extra}</span>
+    <span class="grow"></span>
     {#if original}
       <label class="check" title="This message was changed by intercept or a match and replace rule"><input type="checkbox" bind:checked={showOriginal} />Show original</label>
     {/if}
     {#if parts}<span class="dim mono length">{size(parts.body.length)}{shown?.content_encoding ? ` ${shown.content_encoding}${shown.decoded ? ' decoded' : ''}` : ''}</span>{/if}
     {#if effective === 'pretty' || effective === 'raw'}<button class="btn plain" title="Find in message (Ctrl+F)" onclick={() => editor?.find()}>Find</button>{/if}
   </div>
-  {#if shown?.truncated}<div class="note">Only the first part of this body was stored (it is over the size limit).</div>{/if}
+  {#if extra}<div class="meta dim mono" data-testid="meta">{extra}</div>{/if}
+  {#if shown?.truncated}<div class="note">Only the first part of this body was stored (a size or memory limit, or a full project).</div>{/if}
   {#if clipped && (effective === 'pretty' || effective === 'raw')}
     <div class="note">Showing the first {size(LIMIT)} of {size(parts!.body.length)}. <button class="btn" onclick={() => (loadAll = true)}>Load all</button></div>
   {/if}
@@ -145,11 +146,11 @@
 <style>
   .view { container-type: inline-size; }
   @container (max-width: 430px) {
-    .length, .extra { visibility: hidden; width: 0; }
+    .length { visibility: hidden; width: 0; }
     .bar { gap: 4px; }
   }
   .bar { flex-wrap: nowrap; overflow: hidden; white-space: nowrap; }
-  .extra { overflow: hidden; text-overflow: ellipsis; }
+  .meta { flex: none; padding: 2px 8px; border-bottom: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
   .bar h2, .seg, .bar .btn { flex: none; }
   .note { background: var(--raise); padding: 3px 8px; font-size: 12px; display: flex; gap: 8px; align-items: center; }
   .headers { position: absolute; inset: 0; overflow: auto; padding: 6px 8px; }

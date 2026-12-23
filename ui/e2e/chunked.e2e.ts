@@ -22,7 +22,7 @@ describe('Intercept', () => {
   async function held(act: () => Promise<unknown>): Promise<string | null | undefined> {
     const [summary] = (await api<{ flows: object[] }>('/flows?limit=1')).flows;
     let sent: string | null | undefined;
-    await t.page.route(/\/api\/intercept(\/|$)/, (r) => {
+    await t.page.route(/\/api\/intercept([/?]|$)/, (r) => {
       if (r.request().method() === 'GET') return json(r, { enabled: true, responses: false, scope_only: false, queue: [{ id: 900, flow_id: 1, kind: 'request', summary, message }] });
       const body = r.request().postDataJSON() as { raw_b64?: string } | null;
       sent = body?.raw_b64 ? unb64(body.raw_b64) : null;

@@ -24,7 +24,10 @@
   const queue = $derived(held.state.queue);
   const item = $derived(queue.find((q) => q.id === chosen) ?? queue[0] ?? null);
 
-  $effect(() => drafts.keep(queue));
+  // Only against a queue that was read: a dropped connection must not throw the edits away.
+  $effect(() => {
+    if (held.known) drafts.keep(queue);
+  });
   let current = $state.raw<{ item: InterceptItem; edit: EditableMessage; hex: boolean } | null>(null);
   function open(it: InterceptItem) {
     const { raw, body } = messageBytes(it.message);
@@ -125,7 +128,7 @@
             <div class="col">
               <div class="bar">
                 <h2 class={item.kind === 'request' ? 'out-title' : 'in-title'}>Held {item.kind}</h2>
-                <span class="mono dim grow">{item.summary.method} {flowUrl(item.summary)}</span>
+                <span class="mono dim grow url" data-testid="held-url" title={flowUrl(item.summary)}>{item.summary.method} {flowUrl(item.summary)}</span>
                 <label class="check" title="Content-Length tells the server how many body bytes follow. Leave this on unless you are testing what happens when it is wrong."><input type="checkbox" bind:checked={options.updateLength} />Update Content-Length</label>
                 <button class="btn plain" onclick={() => editor?.find()} disabled={current.hex}>Find</button>
               </div>
@@ -154,5 +157,6 @@
   .held-row { display: flex; gap: 10px; height: 27px; width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); padding: 5px 8px; cursor: pointer; font: 12px var(--mono); }
   .held-row span:first-child { width: 62px; flex: none; }
   .url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .url.grow { min-width: 120px; }
   .held-row.sel { background: var(--select); box-shadow: inset 3px 0 0 var(--held); }
 </style>

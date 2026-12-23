@@ -300,7 +300,7 @@ class Atom extends RangeValue {}
 const atom = new Atom();
 
 /** Lone CR is always shown. With `ends`, so is every line ending that is unusual for its place. */
-const lineEnds = (ends: boolean) =>
+const lineEnds = (ends: boolean, every: boolean) =>
   ViewPlugin.fromClass(
     class {
       deco: DecorationSet = Decoration.none;
@@ -322,7 +322,7 @@ const lineEnds = (ends: boolean) =>
             const c = s.charCodeAt(i);
             const at = from + i;
             if (c === 13 && s.charCodeAt(i + 1) === 10) {
-              deco.add(at, at + 1, ends && at >= body ? bodyCrlf : hiddenCr);
+              deco.add(at, at + 1, every || (ends && at >= body) ? bodyCrlf : hiddenCr);
               atoms.add(at, at + 2, atom);
               i++;
             } else if (c === 13) deco.add(at, at + 1, loneCr);
@@ -487,16 +487,19 @@ const stopMarking = EditorState.transactionExtender.of((tr) => {
   return added > 100 && tooManyMarks(tr.newDoc.toString()) ? { effects: marking.reconfigure([]) } : null;
 });
 
-/** `ends` shows unusual line endings and says that the text is an image of the bytes; editors always do both. */
-export type WireOptions = { bodyOnly: boolean; editable: boolean; ends?: boolean; marks?: boolean; choice: () => Ending };
+/**
+ * `ends` shows unusual line endings and says that the text is an image of the bytes; editors always do both.
+ * `every` marks each CRLF too, for a text that is not a message and has no usual ending.
+ */
+export type WireOptions = { bodyOnly: boolean; editable: boolean; ends?: boolean; every?: boolean; marks?: boolean; choice: () => Ending };
 
-export function wire({ bodyOnly, editable, ends = editable, marks = true, choice }: WireOptions): Extension {
+export function wire({ bodyOnly, editable, ends = editable, every = false, marks = true, choice }: WireOptions): Extension {
   const enterKey: Command = (v) => enter(v, choice());
   return [
     // Only LF splits lines. The default also splits at CR and writes every break back as LF.
     EditorState.lineSeparator.of('\n'),
     bodyOnly ? [] : bodyStart,
-    marking.of(marks ? [lineEnds(ends), highlightSpecialChars({
+    marking.of(marks ? [lineEnds(ends, every), highlightSpecialChars({
       // Everything CodeMirror marks except CR, which lineEnds draws.
       specialChars: /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u200b\u200e\u200f\u2028\u2029\u202d\u202e\u2066\u2067\u2069\ufeff\ufff9-\ufffc]/gu,
       addSpecialChars: /[\udc80-\udcff]/gu,

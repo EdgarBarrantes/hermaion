@@ -1,15 +1,18 @@
 <script lang="ts">
-  import { duration, size, statusClass } from '../lib/format';
-  import { countLines, setsNeeded, SortedResults, usesOneSet, type ResultKey, type Transform } from '../lib/intruder';
+  import { duration, failureOf, noteOf, RETRIED, REUSED, size, statusClass } from '../lib/format';
+  import { countLines, setsNeeded, SortedResults, transformPayload, usesOneSet, type ResultKey, type Transform } from '../lib/intruder';
+  import { applyChanges, requestLineProblem } from '../lib/requestline';
+  import { sentKnowingly } from '../state/knowingly.svelte';
   import type { AttackMode, Scheme } from '../lib/types';
   import { CHUNKS_MISSING, chunksMissing, defaultPort, fromEditable } from '../lib/http';
   import CodeEditor from '../components/CodeEditor.svelte';
   import FlowPair from '../components/FlowPair.svelte';
+  import LineWarning from '../components/LineWarning.svelte';
   import Split from '../components/Split.svelte';
   import VirtualList from '../components/VirtualList.svelte';
-  import { app, ask, openMenu, toast } from '../state/app.svelte';
-  import { act, intr, limits, loadAttacks, loadSetup, numbers, plannedCount, removeAttack, repeatAttack, results, select, setAt, setTargetHost, showPage, startAttack, targetKey } from '../state/intruder.svelte';
-  import type { Position } from '../lib/positions';
+  import { app, openMenu, toast } from '../state/app.svelte';
+  import { act, intr, limits, loadAttacks, loadSetup, defaultName, nameOf, numbers, plannedCount, removeAttack, renameAttack, repeatAttack, results, select, setAt, setTargetHost, showPage, startAttack, targetKey } from '../state/intruder.svelte';
+  import { mapPositions, type Position } from '../lib/positions';
   import { sendToRepeater } from '../state/repeater.svelte';
 
   loadAttacks();
@@ -90,17 +93,42 @@
     picked = sorted[next]?.n ?? null;
     list?.scrollToIndex(next);
   }
-  const confirmed = async (count: number) => count <= 10000 || (await ask(`This attack sends ${count.toLocaleString()} requests. Type "start" to go ahead.`))?.trim() === 'start';
+  const problem = $derived(requestLineProblem(intr.template.text));
+  const warning = $derived(problem && !sentKnowingly.has(problem.line) ? problem : null);
+  let stopped = $state('');
   async function start() {
-    if (!(await confirmed(planned))) return;
+    const p = requestLineProblem(intr.template.text);
+    if (p && !sentKnowingly.has(p.line)) {
+      stopped = p.line;
+      return;
+    }
     picked = null;
-    startAttack();
+    await startAttack();
   }
-  async function repeat() {
-    if (!attack || !(await confirmed(attack.total))) return;
+  function repeat() {
     picked = null;
     repeatAttack();
   }
+  /** Percent-encodes the bad bytes of the request line. Positions there take the encoded text along. */
+  function encodeLine() {
+    if (!warning) return;
+    const text = applyChanges(intr.template.text, warning.changes);
+    intr.positions = mapPositions(intr.positions, warning.changes.map((c) => ({ from: c.from, to: c.to, insert: c.text.length })), text);
+    intr.template.text = text;
+    intr.rev++;
+  }
+
+  const sample = $derived.by(() => {
+    const end = set.text.indexOf('\n');
+    const first = set.text.slice(0, end < 0 ? 200 : Math.min(end, 200)).replace(/\r$/, '');
+    return set.transforms.length && first ? `${first}  →  ${transformPayload(first, set.transforms)}` : '';
+  });
+  function reorder(i: number, by: -1 | 1) {
+    const list = [...setAt(current).transforms];
+    [list[i], list[i + by]] = [list[i + by], list[i]];
+    setAt(current).transforms = list;
+  }
+  const label = (t: Transform) => TRANSFORMS.find(([id]) => id === t)![1];
   const detail = $derived(intr.detail?.attack.id === intr.current ? intr.detail : null);
   function key(e: KeyboardEvent) {
     if (app.screen !== 'intruder' || app.palette || app.help || app.ask) return;
@@ -142,11 +170,15 @@
                   <CodeEditor bind:this={editor} value={intr.template.text} positions={intr.positions} onchange={edited} onsubmit={start} label="Attack template" />
                 {/key}
               </div>
+              {#if warning}
+                <LineWarning problem={warning} stopped={stopped === warning.line} onencode={encodeLine} onsend={() => { sentKnowingly.add(warning.line); start(); }} />
+              {/if}
             </div>
           {/snippet}
           {#snippet b()}
             <div class="config">
               <div class="row">
+                <label>Name <input class="name" type="text" placeholder={defaultName()} bind:value={intr.name} title="What the attack is listed as. Empty: its request line." /></label>
                 <label>Mode
                   <select bind:value={intr.mode}>{#each Object.entries(MODES) as [id, [label]]}<option value={id}>{label}</option>{/each}</select>
                 </label>
@@ -187,6 +219,23 @@
                   <label class="check"><input type="checkbox" checked={set.transforms.includes(t)} onchange={() => toggle(t)} />{label}</label>
                 {/each}
               </div>
+              {#if set.transforms.length}
+                <div class="row">
+                  <span class="dim">Applied in this order</span>
+                  <ol class="order" aria-label="Order of transforms">
+                    {#each set.transforms as t, i (t)}
+                      <li>
+                        <span>{label(t)}</span>
+                        {#if set.transforms.length > 1}
+                          <button class="btn plain" aria-label="Apply {label(t)} earlier" title="Apply earlier" disabled={!i} onclick={() => reorder(i, -1)}>↑</button>
+                          <button class="btn plain" aria-label="Apply {label(t)} later" title="Apply later" disabled={i === set.transforms.length - 1} onclick={() => reorder(i, 1)}>↓</button>
+                        {/if}
+                      </li>
+                    {/each}
+                  </ol>
+                </div>
+                {#if sample}<p class="hint mono sample" data-testid="sample">{sample}</p>{/if}
+              {/if}
             </div>
           {/snippet}
         </Split>
@@ -201,7 +250,7 @@
             <h2 class="in-title">Results</h2>
             {#if intr.attacks.length}
               <select aria-label="Attack" value={intr.current} onchange={(e) => pick(Number(e.currentTarget.value))}>
-                {#each intr.attacks as a (a.id)}<option value={a.id}>{a.id}. {a.name}</option>{/each}
+                {#each intr.attacks as a (a.id)}<option value={a.id}>{nameOf(a)}</option>{/each}
               </select>
             {/if}
             {#if attack}
@@ -215,6 +264,7 @@
                 <button class="btn" onclick={loadSetup} title="Put its template, positions, payloads and options back into the form">Load into form</button>
                 <button class="btn" disabled={!detail.setup.payload_sets} onclick={repeat} title={detail.setup.payload_sets ? 'Send the same attack again' : 'Its payloads were not stored'}>Repeat</button>
               {/if}
+              <button class="btn" onclick={() => renameAttack(attack)}>Rename</button>
               <button class="btn" onclick={() => removeAttack(attack.id)}>Delete</button>
             {/if}
           </div>
@@ -243,9 +293,9 @@
                     <!-- svelte-ignore a11y_click_events_have_key_events -->
                     <div class={['tr', { sel: picked === r.n }]} role="row" tabindex="-1" onclick={() => (picked = r.n)} oncontextmenu={(e) => { picked = r.n; openMenu(e, [{ label: 'Send to Repeater', run: () => sendToRepeater(r.flow_id) }]); }}>
                       <span class="num dim">{r.n}</span>
-                      <span>{r.payloads.join('  |  ')}</span>
+                      <span>{#if r.reused}<i class="mark" role="img" aria-label="Reused connection" title={REUSED}>↺</i>{/if}{#if r.retried}<i class="mark twice" role="img" aria-label="Sent twice" title={RETRIED}>2×</i>{/if}{r.payloads.join('  |  ')}</span>
                       <span class={[statusClass(r.status), { odd: r.status !== usual.status }]}>{r.status ?? 'ERR'}</span>
-                      <span class={['num', { odd: r.resp_len !== usual.len }]} title={r.error ?? ''}>{r.error ?? size(r.resp_len)}</span>
+                      <span class={['num', { odd: r.resp_len !== usual.len }]} title={noteOf(r.error) || (r.error ?? '')}>{failureOf(r.error) || size(r.resp_len)}</span>
                       <span class="num dim">{duration(r.duration_ms)}</span>
                     </div>
                   {/if}
@@ -265,6 +315,13 @@
   .port { width: 70px; }
   .target-error { flex: 1 1 24ch; font-size: 12px; }
   .small { width: 68px; }
+  .name { width: 190px; }
+  .order { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; counter-reset: step; }
+  .order li { display: flex; align-items: center; gap: 2px; border: 1px solid var(--line); border-radius: 4px; padding: 0 2px 0 6px; min-height: 24px; counter-increment: step; }
+  .order li::before { content: counter(step) '.'; color: var(--dim); margin-right: 3px; }
+  .order li span { margin-right: 4px; }
+  .order .btn { padding: 0 4px; height: 20px; }
+  .sample { overflow-wrap: anywhere; white-space: pre-wrap; }
   .config { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 6px; padding: 8px; overflow: auto; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .row label { display: inline-flex; gap: 5px; align-items: center; }
@@ -274,4 +331,6 @@
   progress { width: 90px; accent-color: var(--in); }
   .table { flex: 1; min-height: 0; }
   .odd { font-weight: 800; text-decoration: underline; }
+  .mark { font-style: normal; color: var(--dim); margin-right: 5px; }
+  .mark.twice { color: var(--warn); }
 </style>

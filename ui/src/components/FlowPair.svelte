@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api } from '../lib/api';
-  import { duration, size, time } from '../lib/format';
+  import { duration, noteOf, RETRIED, REUSED, size, time } from '../lib/format';
   import { FrameList } from '../state/frames';
   import type { FlowDetail, WsMessage } from '../lib/types';
   import { attempt, listen } from '../state/app.svelte';
@@ -108,7 +108,8 @@
   const meta = $derived.by(() => {
     if (!detail) return '';
     const tls = detail.tls ? `${detail.tls.version}${detail.tls.verified ? '' : ' (certificate not verified)'}` : 'no TLS';
-    return [time(detail.ts), duration(detail.duration_ms), size(detail.resp_len), detail.remote_addr, tls].filter(Boolean).join('   ');
+    const sent = [detail.reused && REUSED, detail.retried && RETRIED, noteOf(detail.error)];
+    return [time(detail.ts), duration(detail.duration_ms), size(detail.resp_len), detail.remote_addr, tls, ...sent].filter(Boolean).join('   ');
   });
 </script>
 

@@ -1,5 +1,9 @@
 <script lang="ts">
+  import WireField from '../components/WireField.svelte';
   import { api } from '../lib/api';
+  import { emptyScope } from '../lib/scope';
+  import { loadScope, sc } from '../state/scope.svelte';
+  import { size } from '../lib/format';
   import { settingsBody } from '../lib/settings';
   import type { ReplaceRule, Settings } from '../lib/types';
   import { app, attempt, copy, listen, loadStatus, toast, toggleTheme } from '../state/app.svelte';
@@ -10,6 +14,8 @@
   let rulesDirty = $state(false);
   let settingsDirty = $state(false);
   let url = $state('');
+  const nothingInScope = $derived(!!sc.server && emptyScope(sc.server));
+  loadScope();
 
   async function loadSettings() {
     const s = await attempt(api.settings());
@@ -85,6 +91,7 @@
       <dt>App</dt><dd>{appAddr}</dd>
       <dt>Project</dt><dd>{app.status?.project ?? 'unknown'}</dd>
       <dt>Version</dt><dd>{app.status?.version ?? 'unknown'}</dd>
+      {#if app.storage}<dt>Storage</dt><dd data-testid="storage">{size(app.storage.used_bytes)} used, {app.storage.limit_bytes ? `limit ${size(app.storage.limit_bytes)}` : 'no limit'}{app.storage.full ? ' (full)' : ''}</dd>{/if}
     </dl>
     <p class="hint">Point a browser or tool at the proxy address. These are set when Hermes starts.</p>
     <div class="row">
@@ -122,7 +129,11 @@
         <label for="up">Upstream proxy</label>
         <input id="up" type="text" class="mono" placeholder="none" bind:value={settings.upstream_proxy} />
         <label for="max">Largest stored body, MB</label>
-        <input id="max" type="number" min="1" bind:value={settings.max_body_mb} />
+        <span><input id="max" class="small" type="number" min="0" max="512" bind:value={settings.max_body_mb} /> <span class="hint">A longer body is passed on whole and stored in part.</span></span>
+        <label for="memory">Memory for recording, MB</label>
+        <span><input id="memory" class="small" type="number" min="1" max="65536" bind:value={settings.record_memory_mb} /> <span class="hint">Shared by all the bodies passing through; beyond it, some are stored in part.</span></span>
+        <label for="project">Largest project, MB</label>
+        <span><input id="project" class="small" type="number" min="0" bind:value={settings.max_project_mb} /> <span class="hint">When the project reaches it, new bodies are not stored. 0 for no limit.</span></span>
         <label for="conns">Proxy connections</label>
         <span><input id="conns" type="number" min="1" max="65536" bind:value={settings.max_proxy_connections} /> <span class="hint">Most connections the proxy accepts at once. Beyond it, new ones get a 503.</span></span>
         <label for="skip">Never hold these types</label>
@@ -142,7 +153,7 @@
 
   <section class="wide">
     <h2>Match and replace</h2>
-    <p class="hint">Rewrites traffic as it passes through, in list order. Head means the first line and the headers.</p>
+    <p class="hint">Rewrites traffic as it passes through, in list order. Head means the first line and the headers, each ending in CRLF, and one blank line. Enter types a CRLF: to add a header, find two of them and replace with one, the header, and two.</p>
     {#each rules as r, i (r)}
       <div class="row rule" oninput={touch} onchange={touch}>
         <input type="checkbox" aria-label="Rule enabled" bind:checked={r.enabled} />
@@ -150,12 +161,13 @@
           <option value="request_head">Request head</option><option value="request_body">Request body</option>
           <option value="response_head">Response head</option><option value="response_body">Response body</option>
         </select>
-        <input class="grow mono" type="text" aria-label="Find" placeholder="find" bind:value={r.find} />
-        <input class="grow mono" type="text" aria-label="Replace with" placeholder="replace with" bind:value={r.replace} />
+        <WireField label="Find" placeholder="find" value={r.find} onchange={(v) => { r.find = v; touch(); }} />
+        <WireField label="Replace with" placeholder="replace with" value={r.replace} onchange={(v) => { r.replace = v; touch(); }} />
         <input class="grow" type="text" aria-label="Note" placeholder="note" bind:value={r.comment} />
         <label class="check"><input type="checkbox" bind:checked={r.is_regex} />Regex</label>
         <label class="check"><input type="checkbox" bind:checked={r.scope_only} />In scope only</label>
         <button class="btn plain" onclick={() => { rules.splice(i, 1); touch(); }}>Remove</button>
+        {#if r.enabled && r.scope_only && nothingInScope}<span class="warn" role="status">This rule matches nothing: the scope is empty.</span>{/if}
       </div>
     {:else}
       <p class="hint">No rules.</p>
@@ -177,6 +189,7 @@
   .row { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
   .rule { flex-wrap: wrap; }
   .rule .grow { min-width: 150px; }
+  .warn { color: var(--warn); font-size: 12px; }
   dl { display: grid; grid-template-columns: 70px 1fr; margin: 0; row-gap: 2px; }
   dt { color: var(--dim); }
   dd { margin: 0; user-select: all; }

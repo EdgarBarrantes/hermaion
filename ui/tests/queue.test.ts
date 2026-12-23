@@ -25,7 +25,7 @@ class Server {
     return this.step(null, ids);
   }
   pass() {
-    this.state = { ...this.state, passed: this.state.passed + 1 };
+    this.state = { ...this.state, seq: this.state.seq + 1, passed: this.state.passed + 1 };
     return this.step(null, []);
   }
 }
@@ -44,11 +44,12 @@ describe('one step', () => {
   it('an older number is already in the state', () => {
     expect(applyStep({ ...s, seq: 5 }, one)).toEqual({ ...s, seq: 5 });
   });
-  it('the same number moves only the count of passed messages, and never back', () => {
-    const passed = server.pass();
-    const after = applyStep(s, passed) as InterceptState;
-    expect([after.passed, after.queue]).toEqual([1, s.queue]);
-    expect((applyStep(after, one) as InterceptState).passed).toBe(1);
+  it('the same number is in the state too', () => {
+    expect(applyStep(s, { ...one, passed: 9, removed: [1] })).toBe(s);
+  });
+  it('a passed message takes a number of its own', () => {
+    const after = applyStep(s, server.pass()) as InterceptState;
+    expect([after.seq, after.passed, after.queue]).toEqual([2, 1, s.queue]);
   });
   it('a number further on is a gap', () => {
     expect(applyStep(emptyQueue(), { ...one, seq: 2 })).toBe('gap');
@@ -100,7 +101,7 @@ describe('random adds, removes, losses and late answers', () => {
       }
       expect(asked.length).toBe(0);
       expect(ids(sync.state)).toEqual(ids(server.state));
-      expect([sync.state.seq, sync.state.queued]).toEqual([server.state.seq, server.state.queued]);
+      expect([sync.state.seq, sync.state.queued, sync.state.passed]).toEqual([server.state.seq, server.state.queued, server.state.passed]);
       // One read at the start, then at most one for each lost step.
       expect(loads).toBeLessThanOrEqual(1 + lost);
     });
@@ -137,6 +138,29 @@ describe('loading', () => {
     expect([sync.state.seq, ids(sync.state)]).toEqual([0, []]);
     sync.steps([server.add()]);
     expect(ids(sync.state)).toEqual([1]);
+  });
+
+  it('forgets everything when the socket closes, a read under way included', async () => {
+    let server = new Server();
+    const answers: (() => void)[] = [];
+    const sync = new QueueSync(() => {
+      const answer = structuredClone(server.state);
+      return new Promise<InterceptState>((r) => answers.push(() => r(answer)));
+    }, () => {});
+    server.add();
+    server.add();
+    sync.load();
+    sync.forget();
+    answers.shift()!();
+    await flush();
+    expect([sync.known, sync.state.seq, ids(sync.state)]).toEqual([false, 0, []]);
+    // A Hermes that counts from the start again: its low numbers are not "old".
+    server = new Server();
+    const again = sync.restart();
+    answers.shift()!();
+    await again;
+    sync.steps([server.add()]);
+    expect([sync.known, ids(sync.state)]).toEqual([true, [1]]);
   });
 
   it('retries a failed read and keeps the steps meanwhile', async () => {

@@ -55,6 +55,9 @@ export const release = (it: HeldItem, kind: 'forward' | 'drop') =>
 
 export const forwardEverything = () =>
   alone(async () => {
+    // Without the queue the edited ones are not known, and would go out as they arrived.
+    if (!held.known) await loadIntercept();
+    if (!held.known) return;
     const done = await attempt(forwardAll(held.state.queue, heldOutput, api, gone));
     if (done) drafts.clear();
     return done;

@@ -1,9 +1,9 @@
 <script lang="ts">
   import { api } from '../lib/api';
-  import { duration, size, statusClass, time } from '../lib/format';
+  import { duration, failureOf, noteOf, size, statusClass, time } from '../lib/format';
   import { editableBytes, flowUrl, isCut } from '../lib/http';
   import { toCurl } from '../lib/curl';
-  import type { SortKey } from '../lib/flowstore';
+  import { hostKey, type SortKey } from '../lib/flowstore';
   import type { Flow, Highlight } from '../lib/types';
   import FlowPair from '../components/FlowPair.svelte';
   import Split from '../components/Split.svelte';
@@ -12,6 +12,7 @@
   import { hist, limits, loadAll, loadMore, loadNewer, reload, removeLocal, sortBy, store, view } from '../state/history.svelte';
   import { sendToIntruder } from '../state/intruder.svelte';
   import { sendToRepeater } from '../state/repeater.svelte';
+  import { editScope } from '../state/scope.svelte';
 
   const COLUMNS: [SortKey, string, string][] = [
     ['id', '#', '62px'], ['ts', 'Time', '76px'], ['method', 'Method', '70px'], ['host', 'Host', 'minmax(110px, 1.2fr)'],
@@ -42,9 +43,30 @@
   }
   const filtering = $derived(Object.values(hist.query).some(Boolean));
   function clearFilters() {
-    Object.assign(hist.query, { q: '', scope_only: false, source: '', method: '', status: '', host: '', mime: '', search_bodies: false });
+    Object.assign(hist.query, { q: '', scope_only: false, source: '', method: '', status: '', host: '', mime: '', search_bodies: false, hide_source: '', hide_host: '' });
+    statusText = applied = '';
     changed(0);
   }
+
+  // The status is applied once it is a whole one: `4` on the way to `4xx` matches nothing.
+  let statusText = $state(hist.query.status);
+  let applied = hist.query.status;
+  $effect(() => {
+    // Set from elsewhere (cleared, or "Show in history"): the field follows.
+    if (hist.query.status !== applied) statusText = applied = hist.query.status;
+  });
+  function typedStatus() {
+    if (!/^$|^[1-5](\d\d|xx)$/i.test(statusText)) return;
+    hist.query.status = applied = statusText;
+    changed();
+  }
+
+  const hiddenHosts = $derived(hist.query.hide_host ? hist.query.hide_host.split(',') : []);
+  function setHidden(hosts: string[]) {
+    hist.query.hide_host = hosts.join(',');
+    changed(0);
+  }
+  const sorted = $derived(hist.sortKey !== 'id' || hist.sortDir !== -1);
 
   function select(f: Flow) {
     hist.selected = f.id;
@@ -101,10 +123,8 @@
   }
   async function addToScope(row: Flow) {
     const f = await whole(row);
-    const scope = f && (await attempt(api.scope()));
-    if (!f || !scope) return;
-    scope.include.push({ enabled: true, scheme: 'any', host: f.host, port: null, path_prefix: '' });
-    if (await attempt(api.setScope(scope))) toast(`${f.host} is now in scope`);
+    if (!f) return;
+    if (await editScope((scope) => scope.include.push({ enabled: true, scheme: 'any', host: f.host, port: null, path_prefix: '' }))) toast(`${f.host} is now in scope`);
   }
 
   function menu(e: MouseEvent | { x: number; y: number }, f: Flow) {
@@ -116,6 +136,7 @@
       { label: 'Send to Intruder', key: 'i', run: () => sendToIntruder(f.id) },
       'sep',
       { label: `Add ${f.host} to scope`, run: () => addToScope(f) },
+      { label: `Hide ${hostKey(f)}`, run: () => setHidden([...new Set([...hiddenHosts, hostKey(f)])]) },
       { label: 'Copy URL', key: 'u', run: () => copyUrl(f) },
       { label: 'Copy as curl', run: () => copyCurl(f) },
       'sep',
@@ -139,13 +160,16 @@
   function key(e: KeyboardEvent) {
     if (app.screen !== 'history' || app.menu || app.ask || app.palette || app.help) return;
     const el = e.target as HTMLElement;
-    if (el.closest('input, textarea, select, .cm-editor') || e.ctrlKey || e.metaKey || e.altKey) return;
+    // A message that is only read is no field: the shortcuts for the selected flow work in it.
+    const reading = !!el.closest('.cm-content[aria-readonly="true"]');
+    if (el.closest('input, textarea, select') || (el.closest('.cm-editor') && !reading) || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === '/') {
       e.preventDefault();
       return searchBox.focus();
     }
-    // The other pane handles its own arrows and buttons.
-    if (el.closest('button, [role=separator], .split .pane:not(:first-child)')) return;
+    // Arrows, Enter and Delete belong to whatever has the focus outside the table; the letters
+    // and digits act on the selected flow from anywhere on this screen.
+    if (!/^[riuc0-6]$/.test(e.key) && el.closest('button, [role=separator], .split .pane:not(:first-child)')) return;
     const at = hist.selected === null ? -1 : store.indexOf(hist.selected);
     const f = at >= 0 ? store.rows[at] : null;
     const step: Record<string, number> = { ArrowDown: at + 1, j: at + 1, ArrowUp: at - 1, k: at - 1, PageDown: at + 20, PageUp: at - 20, Home: 0, End: store.size - 1 };
@@ -178,13 +202,29 @@
       <option value="">All sources</option><option value="proxy">Proxy</option><option value="repeater">Repeater</option><option value="intruder">Intruder</option><option value="mcp">MCP</option>
     </select>
     {#if filtering}<button class="btn plain" onclick={clearFilters}>Clear filters</button>{/if}
+    <label class="check" title="Leave out what Intruder sent"><input type="checkbox" checked={hist.query.hide_source === 'intruder'} onchange={(e) => { hist.query.hide_source = e.currentTarget.checked ? 'intruder' : ''; changed(0); }} />Hide attack traffic</label>
     <span class="grow"></span>
-    <span class="dim mono" data-testid="count">{count.toLocaleString()} of {hist.total.toLocaleString()}{hist.marked.size ? `, ${hist.marked.size} marked` : ''}</span>
-    {#if count < hist.total}<button class="btn" title="Sorting only covers loaded rows. This loads the rest, up to {limits.rows.toLocaleString()}: beyond that, scroll to the end for older ones." onclick={loadAll} disabled={hist.loading || count >= limits.rows}>Load all</button>{/if}
+    <span class="dim mono" data-testid="count" title={hist.unnarrowed ? 'The second number counts the hidden flows too.' : ''}>{count.toLocaleString()} of {hist.total.toLocaleString()}{hist.unnarrowed ? ' with hidden' : ''}{hist.marked.size ? `, ${hist.marked.size} marked` : ''}</span>
+    {#if hist.more}<button class="btn" title="Sorting only covers loaded rows. This loads the rest, up to {limits.rows.toLocaleString()}: beyond that, scroll to the end for older ones." onclick={loadAll} disabled={hist.loading || count >= limits.rows}>Load all</button>{/if}
     {#if hist.slid}<button class="btn" title="Newer requests are not in memory. This goes back to them." onclick={reload}>Newest</button>{/if}
     <button class="btn" onclick={() => { stacked = !stacked; localStorage.setItem('hermes.stacked', stacked ? '1' : '0'); }}>{stacked ? 'Side by side' : 'Stack messages'}</button>
     <button class="btn" onclick={clearAll}>Delete all</button>
   </div>
+  {#if hiddenHosts.length}
+    <div class="bar chips">
+      <span class="dim">Hidden hosts:</span>
+      {#each hiddenHosts as h (h)}
+        <button class="btn chip" aria-label="Show {h} again" title="Show this host again" onclick={() => setHidden(hiddenHosts.filter((x) => x !== h))}>{h} <span aria-hidden="true">×</span></button>
+      {/each}
+    </div>
+  {/if}
+  {#if sorted && hist.more}
+    <div class="bar partial" role="status">
+      <span>Sorted only the {count.toLocaleString()} loaded of {hist.total.toLocaleString()} flows: the top of this list may not be the top of all of them.</span>
+      <button class="btn" onclick={loadAll} disabled={hist.loading || count >= limits.rows}>Load all to sort everything</button>
+      {#if count >= limits.rows}<span class="dim">{limits.rows.toLocaleString()} is as many as are held. Filter to get below that.</span>{/if}
+    </div>
+  {/if}
   <div class="fill">
     <Split id="history" dir="column" initial={0.5}>
       {#snippet a()}
@@ -199,9 +239,9 @@
           <div class="thead filters">
             <span></span><span></span>
             <input type="text" placeholder="GET" aria-label="Filter method" bind:value={hist.query.method} oninput={() => changed()} />
-            <input type="text" placeholder="exact host" aria-label="Filter host" bind:value={hist.query.host} oninput={() => changed()} />
+            <input type="text" placeholder="host:port or URL" title="A whole host name: host, host:port or scheme://host:port. A path is ignored." aria-label="Filter host" bind:value={hist.query.host} oninput={() => changed()} />
             <span></span>
-            <input type="text" placeholder="4xx" aria-label="Filter status" bind:value={hist.query.status} oninput={() => /^$|^[1-5](\d\d|xx)$/i.test(hist.query.status) && changed()} />
+            <input type="text" placeholder="4xx" aria-label="Filter status" bind:value={statusText} oninput={typedStatus} />
             <span></span>
             <select aria-label="Filter type" bind:value={hist.query.mime} onchange={() => changed(0)}>
               <option value="">any</option>{#each ['html', 'json', 'js', 'css', 'xml', 'text', 'image', 'binary'] as m}<option>{m}</option>{/each}
@@ -217,14 +257,14 @@
                     <span class="num dim">{f.id}</span>
                     <span class="dim">{time(f.ts)}</span>
                     <span class="out-title">{f.method}</span>
-                    <span class={[{ dim: !f.in_scope }]}>{f.host}{f.port === 80 || f.port === 443 ? '' : ':' + f.port}</span>
+                    <span class={[{ dim: !f.in_scope }]} title={flowUrl(f)}>{#if f.scheme === 'https'}<svg class="lock" viewBox="0 0 10 12" role="img" aria-label="https"><path d="M2.5 5V3.5a2.5 2.5 0 0 1 5 0V5" /><rect x="1" y="5" width="8" height="6" rx="1" /></svg>{/if}{f.host}{f.port === (f.scheme === 'https' ? 443 : 80) ? '' : ':' + f.port}</span>
                     <span title={f.path}>{f.path}</span>
-                    <span class={statusClass(f.status)} title={f.error ?? ''}>{f.status ?? (f.error ? 'ERR' : '...')}</span>
+                    <span class={statusClass(f.status)} title={noteOf(f.error) || (f.error ?? '')}>{f.status ?? (failureOf(f.error) ? 'ERR' : '...')}</span>
                     <span class="num">{size(f.resp_len)}</span>
                     <span class="dim">{f.mime ?? ''}</span>
                     <span class="num dim">{duration(f.duration_ms)}</span>
                     <span class="dim">{f.in_scope ? 'S ' : ''}{f.edited ? 'E ' : ''}{f.is_websocket ? 'W ' : ''}{f.source === 'proxy' ? '' : f.source === 'mcp' ? 'mcp' : f.source[0].toUpperCase()}</span>
-                    <span title={f.comment}>{f.error && !f.comment ? f.error : f.comment}</span>
+                    <span class={[{ dim: !f.comment }]} title={f.comment || noteOf(f.error)}>{f.comment || noteOf(f.error) || f.error}</span>
                   </div>
                 {/if}
               {/snippet}
@@ -248,6 +288,11 @@
   .search { width: 280px; }
   .filters { height: 28px; }
   .filters input, .filters select { margin: 0 2px; height: 22px; width: calc(100% - 4px); font: 11px var(--mono); }
+  .lock { width: 8px; height: 10px; margin-right: 4px; vertical-align: -1px; }
+  .lock path { fill: none; stroke: currentColor; stroke-width: 1.4; }
+  .lock rect { fill: currentColor; }
+  .partial { border-left: 3px solid var(--warn); font-size: 12px; }
+  .chip { font: 12px var(--mono); }
   .over { position: absolute; top: 0; left: 0; pointer-events: none; }
   .table .thead button[tabindex='-1'] { cursor: default; }
 </style>

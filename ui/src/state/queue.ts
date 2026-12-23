@@ -5,15 +5,10 @@ import type { InterceptState, InterceptStep } from '../lib/types';
 
 export const emptyQueue = (): InterceptState => ({ enabled: false, responses: false, scope_only: false, seq: 0, queued: 0, passed: 0, queue: [] });
 
-/** The state after one step; the same object when the step says nothing new; 'gap' when one is missing. */
+/** The state after one step; the same object when the step is in it already; 'gap' when one is missing. */
 export function applyStep(s: InterceptState, e: InterceptStep): InterceptState | 'gap' {
+  if (e.seq <= s.seq) return s;
   if (e.seq > s.seq + 1) return 'gap';
-  if (e.seq < s.seq) return s;
-  // Only the count of passed messages moves without a new number, and it only rises.
-  if (e.seq === s.seq) return e.passed > s.passed ? { ...s, passed: e.passed } : s;
-  // The count has to follow from the step. It does not when a step was lost and what came next
-  // only counts a passed message, under the lost step's number.
-  if (e.queued !== s.queued + (e.added ? 1 : 0) - e.removed.length) return 'gap';
   let queue = s.queue;
   if (e.removed.length) {
     const gone = new Set(e.removed);
@@ -32,8 +27,8 @@ const BUFFER = 2000;
 
 export class QueueSync {
   state = emptyQueue();
-  /** False until a whole queue has been read, and again after a reconnect. */
-  private known = false;
+  /** False until a whole queue has been read, and again after a lost connection. */
+  known = false;
   private loading = false;
   private generation = 0;
   private buffer: InterceptStep[] = [];
@@ -77,6 +72,18 @@ export class QueueSync {
     this.steps(kept);
   }
 
+  /**
+   * The socket closed. `seq` and the item ids start again when Hermes restarts, so nothing
+   * held is compared with what comes after.
+   */
+  forget() {
+    this.generation++;
+    clearTimeout(this.timer);
+    this.loading = this.known = false;
+    this.buffer = [];
+    this.set(emptyQueue());
+  }
+
   /** After a reconnect. Hermes may have restarted, so nothing held here is compared with it. */
   restart(): Promise<void> {
     this.known = false;
@@ -114,7 +121,7 @@ export class QueueSync {
     // A load under way brings it, or the step that follows the change does.
     if (this.loading || (this.known && s.seq < this.state.seq)) return;
     this.known = true;
-    this.set(s.seq === this.state.seq && s.passed < this.state.passed ? { ...s, passed: this.state.passed } : s);
+    this.set(s);
   }
 
   /** A message known to be gone, taken off before its step arrives. */

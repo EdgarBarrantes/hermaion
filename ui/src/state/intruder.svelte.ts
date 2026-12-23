@@ -5,7 +5,7 @@ import { countLines, numberRange, requestCountOf, setsNeeded, type Transform } f
 import { offload } from '../lib/offload';
 import { byteOffsets, fromByteOffsets, mapPositions, type Position } from '../lib/positions';
 import type { Attack, AttackDetail, AttackMode, AttackResult, ServerEvent, Target } from '../lib/types';
-import { attempt, go, listen, toast } from './app.svelte';
+import { ask, attempt, confirmIt, go, listen, project, toast } from './app.svelte';
 import { requestForEditing } from './repeater.svelte';
 
 export type PayloadSet = { text: string; transforms: Transform[] };
@@ -15,7 +15,8 @@ const EXAMPLE = 'POST /login HTTP/1.1\r\nHost: target.lab\r\nContent-Type: appli
 const exampleValue = (value: string) => ({ from: EXAMPLE.indexOf(value), to: EXAMPLE.indexOf(value) + value.length });
 
 export const intr = $state({
-  name: 'Attack 1',
+  /** As typed. Empty: the attack is named after its request line. */
+  name: '',
   target: { scheme: 'https', host: 'target.lab', port: 443 } as Target,
   template: { text: EXAMPLE } as EditableMessage,
   /** Ranges of the template text that payloads replace. */
@@ -33,6 +34,8 @@ export const intr = $state({
   /** What the selected attack was started with, once it is read. */
   detail: null as AttackDetail | null,
   attacks: [] as Attack[],
+  /** Names given here that the server could not take, by `id:created`. */
+  names: {} as Record<string, string>,
   current: null as number | null,
   resultsVersion: 0,
   /** Which page of the selected attack's results is held. */
@@ -41,8 +44,8 @@ export const intr = $state({
   epoch: 0,
 });
 
-/** Bounds: how many results of an attack are held at once. */
-export const limits = { page: 100_000 };
+/** Bounds: how many results of an attack are held at once, and how many requests start unasked. */
+export const limits = { page: 100_000, unconfirmed: 20_000 };
 
 /** One page of the selected attack's results, in arrival order. Not reactive; watch resultsVersion. */
 export const results: AttackResult[] = [];
@@ -70,27 +73,75 @@ export function setAt(i: number): PayloadSet {
 
 export const numbers = (from: number, to: number, step: number, pad: number) => numberRange(from, to, step, pad, 200_000);
 
-export async function sendToIntruder(flowId: number) {
+export async function sendToIntruder(flowId: number, { updateLength = true } = {}) {
   const d = await attempt(api.flow(flowId));
   if (!d) return;
+  await restored;
+  intr.updateLength = updateLength;
   intr.target = { scheme: d.scheme, host: d.host, port: d.port };
   intr.template = toEditable(copyToSend(d.source, requestForEditing(d)));
   intr.positions = [];
   intr.rev++;
-  intr.name = `${d.method} ${d.path.split('?')[0]}`.slice(0, 40);
+  intr.name = '';
   go('intruder');
 }
 
 export const targetKey = (t: Target) => `${t.scheme} ${t.host} ${t.port}`;
 
-/** Starts an attack. A refusal of the target stays beside its field. */
-async function launch(spec: AttackSpec) {
+/** The request line without its query, as in `POST /staff/login`. */
+export function defaultName(): string {
+  const text = intr.template.text;
+  const lf = text.indexOf('\n');
+  const [method, target = ''] = (lf < 0 ? text.slice(0, 200) : text.slice(0, Math.min(lf, 200))).replace(/\r$/, '').split(' ');
+  return `${method} ${target.split('?')[0]}`.trim().slice(0, 60) || `${intr.target.host} attack`;
+}
+const nameKey = (a: Attack) => `${a.id}:${a.created}`;
+export const nameOf = (a: Attack) => intr.names[nameKey(a)] ?? a.name;
+/** A second attack of the same name gets a count, so the list can be told apart. */
+function unused(name: string): string {
+  const taken = new Set(intr.attacks.map(nameOf));
+  // Counted on from the name without its count: repeating `x (2)` gives `x (3)`.
+  const base = name.replace(/ \(\d+\)$/, '');
+  let free = name;
+  for (let n = 2; taken.has(free); n++) free = `${base} (${n})`;
+  return free;
+}
+
+export async function renameAttack(a: Attack) {
+  const name = (await ask('Name of this attack', nameOf(a)))?.trim();
+  if (!name) return;
+  try {
+    const renamed = await api.renameAttack(a.id, name);
+    delete intr.names[nameKey(a)];
+    const held = intr.attacks.find((x) => x.id === a.id);
+    if (held) held.name = renamed.name;
+  } catch (e) {
+    if (!(e instanceof ApiError && (e.status === 404 || e.status === 405))) return toast(e instanceof Error ? e.message : String(e), true);
+    // This Hermes cannot store it, so this browser does.
+    intr.names[nameKey(a)] = name;
+  }
+  try {
+    localStorage.setItem(`hermes.attacknames.${await project}`, JSON.stringify(intr.names));
+  } catch {
+    // No room: the name lasts as long as the page.
+  }
+}
+
+const confirmed = (count: number) => confirmIt(`This attack sends ${count.toLocaleString()} requests to ${intr.target.host}. Start it?`, `Send ${count.toLocaleString()} requests`);
+
+/** Starts an attack of `count` requests. A refusal of the target stays beside its field. */
+async function launch(spec: AttackSpec, count: number) {
   intr.targetError = null;
   let attack: Attack;
   try {
     attack = await api.startAttack(spec);
   } catch (e) {
     const text = e instanceof Error ? e.message : String(e);
+    // A server with a lower limit than ours asks for the number too.
+    if (e instanceof ApiError && e.status === 400 && /confirm_requests/.test(text) && !spec.confirm_requests) {
+      if (await confirmed(count)) await launch({ ...spec, confirm_requests: count }, count);
+      return;
+    }
     // The wording of the backend's checks on a target (src/gate.rs).
     const aboutTarget = e instanceof ApiError && e.status === 400 && /target\.(host|port|scheme)|\(the target\)|own listeners/.test(text);
     if (aboutTarget) intr.targetError = { text, target: targetKey(spec.target) };
@@ -106,6 +157,8 @@ export async function startAttack() {
   const positions = intr.positions.length;
   if (!count) return toast(positions ? 'Every payload set needs at least one payload.' : 'Mark at least one position in the template first.', true);
   if (count > 1_000_000) return toast(`That is ${count.toLocaleString()} requests. Use smaller payload sets.`, true);
+  const large = count > limits.unconfirmed;
+  if (large && !(await confirmed(count))) return;
   const wanted = Array.from({ length: setsNeeded(intr.mode, positions) }, (_, i) => $state.snapshot(intr.sets[i] ?? emptySet()));
   // Read before the payloads are built, so that typing meanwhile cannot mix two templates.
   const spec = {
@@ -116,21 +169,29 @@ export async function startAttack() {
   };
   const sets = await attempt(builder.run({ op: 'payloads', sets: wanted }));
   if (!sets) return;
+  const spoken = intr.name.trim() || defaultName();
   await launch({
-    name: intr.name || `${intr.target.host} attack`,
+    ...(large ? { confirm_requests: count } : {}),
+    name: unused(spoken),
     ...spec,
     payload_sets: sets,
     concurrency: Math.min(50, Math.max(1, Math.round(intr.concurrency) || 5)),
     delay_ms: Math.max(0, Math.round(intr.delay) || 0),
     update_content_length: intr.updateLength,
     new_connection_per_request: intr.newConnection,
-  });
+  }, count);
 }
 
 /** Sends the selected attack again, exactly as it was. */
 export async function repeatAttack() {
   const setup = intr.detail?.setup;
-  if (setup?.payload_sets) await launch({ ...$state.snapshot(setup), payload_sets: $state.snapshot(setup.payload_sets)! });
+  const attack = intr.detail?.attack;
+  if (!setup?.payload_sets || !attack) return;
+  const count = intr.attacks.find((a) => a.id === attack.id)?.total ?? attack.total;
+  const large = count > limits.unconfirmed;
+  if (large && !(await confirmed(count))) return;
+  const spec = { ...$state.snapshot(setup), payload_sets: $state.snapshot(setup.payload_sets)! };
+  await launch({ ...spec, name: unused(spec.name), ...(large ? { confirm_requests: count } : {}) }, count);
 }
 
 /** Puts what the selected attack was started with back into the form, to be changed. */
@@ -138,9 +199,10 @@ export function loadSetup() {
   const setup = intr.detail?.setup;
   if (!setup) return;
   const { text, positions, moved } = fromByteOffsets(b64ToBytes(setup.template_b64), setup.positions);
-  intr.name = setup.name;
   intr.target = { ...setup.target };
   intr.template = { text };
+  // A name it was given by default follows the template again.
+  intr.name = setup.name.replace(/ \(\d+\)$/, '') === defaultName() ? '' : setup.name;
   intr.positions = positions;
   intr.mode = setup.mode;
   intr.concurrency = setup.concurrency;
@@ -216,7 +278,6 @@ export async function loadAttacks() {
   const list = await attempt(api.attacks());
   if (!list) return;
   intr.attacks = list;
-  intr.name = `Attack ${list.length + 1}`;
   const pick = list.find((a) => a.id === intr.current) ?? list.at(-1);
   if (pick) await select(pick.id);
 }
@@ -247,6 +308,58 @@ export function setTargetHost(host: string) {
   }
   intr.rev++;
 }
+
+// The draft of the form is kept in this browser, per project, so a reload loses nothing.
+const DRAFT = ['name', 'target', 'template', 'positions', 'mode', 'sets', 'concurrency', 'delay', 'updateLength', 'newConnection'] as const;
+const draft = () => Object.fromEntries(DRAFT.map((k) => [k, $state.snapshot(intr[k])])) as Pick<typeof intr, (typeof DRAFT)[number]>;
+let draftKey = '';
+let tooLarge = false;
+let saving: ReturnType<typeof setTimeout> | undefined;
+
+function keep() {
+  clearTimeout(saving);
+  if (!draftKey) return;
+  const d = draft();
+  try {
+    localStorage.setItem(draftKey, JSON.stringify(d));
+  } catch {
+    try {
+      localStorage.setItem(draftKey, JSON.stringify({ ...d, sets: d.sets.map((s) => ({ ...s, text: '' })) }));
+    } catch {
+      // Not even that fits.
+    }
+    if (!tooLarge) toast('The payload lists are too large to keep across a reload.', true);
+    tooLarge = true;
+  }
+}
+
+function read<T>(key: string): T | null {
+  try {
+    return JSON.parse(localStorage.getItem(key) ?? 'null');
+  } catch {
+    return null;
+  }
+}
+
+/** Done once the kept draft is in the form. */
+export const restored: Promise<void> = project.then((name) => {
+  draftKey = `hermes.intruder.${name}`;
+  intr.names = read<Record<string, string>>(`hermes.attacknames.${name}`) ?? {};
+  const kept = read<ReturnType<typeof draft>>(draftKey);
+  if (kept && typeof kept.template?.text === 'string' && Array.isArray(kept.positions) && Array.isArray(kept.sets)) {
+    Object.assign(intr, Object.fromEntries(DRAFT.filter((k) => kept[k] !== undefined).map((k) => [k, kept[k]])));
+    intr.rev++;
+  }
+  $effect.root(() => {
+    $effect(() => {
+      // Read now, so a change of any of them schedules a save; written once typing pauses.
+      draft();
+      clearTimeout(saving);
+      saving = setTimeout(keep, 300);
+    });
+  });
+});
+addEventListener('pagehide', keep);
 
 listen({
   events: (batch: ServerEvent[]) => {

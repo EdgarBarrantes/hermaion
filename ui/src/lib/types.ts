@@ -24,7 +24,12 @@ export type Flow = {
   error: string | null;
   comment: string;
   highlight: string | null;
+  /** Of a send: answered on a kept connection; sent a second time because one was dead. */
+  reused?: boolean;
+  retried?: boolean;
 };
+
+export type Storage = { used_bytes: number; limit_bytes: number; full: boolean };
 
 export type Message = {
   raw_b64: string;
@@ -145,6 +150,8 @@ export type AttackResult = {
   resp_len: number | null;
   duration_ms: number | null;
   error: string | null;
+  reused?: boolean;
+  retried?: boolean;
 };
 
 export type Status = {
@@ -154,6 +161,7 @@ export type Status = {
   app_addr: string;
   intercept: { enabled: boolean; responses: boolean; queued: number };
   flows: number;
+  storage?: Storage;
   ca_sha256: string;
 };
 
@@ -189,6 +197,9 @@ export type Settings = {
   upstream_proxy: string | null;
   verify_upstream_tls: boolean;
   max_body_mb: number;
+  record_memory_mb?: number;
+  /** 0 for no limit. */
+  max_project_mb?: number;
   intercept_skip_mime: string[];
   max_proxy_connections: number;
   /** Idle limits in seconds, 0 for none. */
@@ -206,7 +217,10 @@ export type ServerEvent =
   | { type: 'ws.more'; flow_id: number }
   | ({ type: 'intercept.changed' } & InterceptStep)
   | { type: 'intruder.progress'; attack: Attack; result: AttackResult | null }
-  | { type: 'scope.changed' | 'rules.changed' | 'settings.changed' };
+  /** The fields are not in the contract yet: absent means the event says nothing about the change. */
+  | { type: 'scope.changed'; origin?: 'ui' | 'mcp'; previous?: Scope; scope?: Scope }
+  | { type: 'rules.changed' | 'settings.changed' }
+  | { type: 'storage.changed'; storage: Storage };
 
 export type FlowQuery = {
   q?: string;
@@ -217,4 +231,9 @@ export type FlowQuery = {
   host?: string;
   mime?: string;
   search_bodies?: boolean;
+  /** Not in the contract yet, so the UI leaves these out itself too. See `shownHere`. */
+  port?: number;
+  hide_source?: Source | '';
+  /** `host:port` pairs, comma separated. */
+  hide_host?: string;
 };

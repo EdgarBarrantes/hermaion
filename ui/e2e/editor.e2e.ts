@@ -209,6 +209,9 @@ describe('read-only viewers', () => {
     for (const c of ['delete', 'cut', 'insertText', 'insertHTML', 'bold']) await t.page.evaluate((x) => document.execCommand(x, false, 'Z'), c);
     await sleep(100);
     expect(await doc()).toBe(raw);
+    // `r` and `i` work while reading, so some of the keys opened another screen.
+    await t.page.getByRole('navigation', { name: 'Screens' }).getByRole('button', { name: /^History/ }).click();
+    await t.content(label).waitFor();
     expect(await shown()).toBe(before);
   });
   it('can still be read by keyboard: focus, select, copy, find', async () => {

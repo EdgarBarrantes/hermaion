@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import type { Plugin } from 'vite';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { Attack, AttackResult, AttackSetup, Flow, InterceptItem, Message, RepeaterTab, ReplaceRule, Scope, ServerEvent, Settings, SitemapHost, WsMessage } from '../src/lib/types';
+import { shownHere } from '../src/lib/flowstore.ts';
 import { detailFor, int, makeFlow, message, requestMessage, rnd, wsFrames, type Stored } from './data.ts';
 
 export function mockBackend(): Plugin {
@@ -33,13 +34,14 @@ export function mockBackend(): Plugin {
     exclude: [{ enabled: true, scheme: 'any', host: 'shop.lab.local', port: null, path_prefix: '/logout' }],
   };
   let rules: ReplaceRule[] = [{ id: 1, enabled: false, comment: 'Pretend to be an old browser', target: 'request_head', is_regex: true, find: '^User-Agent: .*$', replace: 'User-Agent: Mozilla/4.0', scope_only: true }];
-  let settings: Settings = { upstream_proxy: null, verify_upstream_tls: false, max_body_mb: 10, intercept_skip_mime: ['image', 'css', 'js'], max_proxy_connections: 512, client_idle_timeout_s: 120, head_timeout_s: 30, connect_timeout_s: 15, response_timeout_s: 120, body_idle_timeout_s: 300 };
+  let settings: Settings = { upstream_proxy: null, verify_upstream_tls: false, max_body_mb: 10, record_memory_mb: 256, max_project_mb: 4096, intercept_skip_mime: ['image', 'css', 'js'], max_proxy_connections: 512, client_idle_timeout_s: 120, head_timeout_s: 30, connect_timeout_s: 15, response_timeout_s: 120, body_idle_timeout_s: 300 };
   let tabs: RepeaterTab[] = [];
   const intercept = { enabled: false, responses: false, scope_only: false };
   let queue: InterceptItem[] = [];
   let nextItem = 1;
   let seq = 0;
   let passed = 0;
+  let storage = { used_bytes: 48 << 20, limit_bytes: 4096 * 1048576, full: false };
   /** Test controls: events not sent, handshakes refused. */
   let lose = 0;
   /** How an events socket is turned away: closed with 4009, or refused at the handshake as before. */
@@ -58,10 +60,10 @@ export function mockBackend(): Plugin {
   /** Lists and events cut long texts, as the backend does. */
   const clip = (t: string) => (Buffer.byteLength(t) > 4096 ? Buffer.from(t).subarray(0, 4093).toString().replace(/\ufffd+$/, '') + '…' : t);
   const cut = (f: Flow): Flow => ({ ...f, method: clip(f.method), host: clip(f.host), path: clip(f.path), comment: clip(f.comment) });
-  function interceptState() {
+  function interceptState(bodies = true) {
     let shown = 0;
     const listed = queue.map((item) => {
-      const message = shown < 16 << 20 ? item.message : null;
+      const message = bodies && shown < 16 << 20 ? item.message : null;
       shown += message ? message.head_len + message.body_len : 0;
       return { ...item, summary: cut(item.summary), message };
     });
@@ -87,7 +89,7 @@ export function mockBackend(): Plugin {
   function hold(s: Stored, kind: 'request' | 'response', msg: Message): boolean {
     if (queue.length >= 500) {
       passed++;
-      announce(null, []);
+      changed_(null, []);
       return false;
     }
     const item = { id: nextItem++, flow_id: s.flow.id, kind, summary: s.flow, message: msg };
@@ -159,7 +161,11 @@ export function mockBackend(): Plugin {
       const n = ++a.attack.sent;
       const { payloads, raw } = a.make(n - 1);
       const s = send(a.attack.target, raw, 'intruder', true, false);
-      const result: AttackResult = { n, payloads, flow_id: s.flow.id, status: s.flow.status, resp_len: s.flow.resp_len, duration_ms: s.flow.duration_ms, error: null };
+      // Kept connections: all but the first of each lane, and now and then one that had died.
+      const flags = { reused: n > a.concurrency, retried: n % 7 === 0 };
+      Object.assign(s.flow, flags);
+      Object.assign(s.detail!, flags);
+      const result: AttackResult = { n, payloads, flow_id: s.flow.id, status: s.flow.status, resp_len: s.flow.resp_len, duration_ms: s.flow.duration_ms, error: null, ...flags };
       a.results.push(result);
       if (a.attack.sent === a.attack.total) a.attack.state = 'done';
       emit({ type: 'intruder.progress', attack: a.attack, result });
@@ -170,7 +176,10 @@ export function mockBackend(): Plugin {
   /** Payloads above this (as JSON) are not stored. Tests lower it. */
   let storable = 5 * 1024 * 1024;
 
-  function makeAttack(spec: AttackSetup & { payload_sets: string[][] | null }) {
+  /** Attacks above this need `confirm_requests`. Tests lower it. */
+  let confirmAbove = 20_000;
+
+  function makeAttack(spec: AttackSetup & { payload_sets: string[][] | null; confirm_requests?: number }) {
     if (/[^\x00-\x7f]/.test(spec.target.host)) return fail(400, 'target.host must be a host name (letters, digits, - . _; an international name in its xn-- form) or an IP address, without a port or path');
     if (spec.target.host.startsWith('nope')) return fail(400, `cannot resolve ${spec.target.host} (the target): it has no address; nothing was sent`);
     if (!spec.payload_sets) return fail(400, 'payload_sets is missing');
@@ -205,14 +214,19 @@ export function mockBackend(): Plugin {
       parts.push(template.subarray(at));
       return { payloads: payloads.filter((p): p is string => p !== undefined), raw: Buffer.concat(parts) };
     };
+    if (total > confirmAbove && spec.confirm_requests !== total) return fail(400, `this attack sends ${total} requests: send confirm_requests: ${total} to start it`);
     const attack: Attack = { id: (attacks.at(-1)?.attack.id ?? 0) + 1, name: spec.name, state: 'running', mode: spec.mode, target: spec.target, total, sent: 0, created: Date.now() };
     const stored = JSON.stringify(sets).length <= storable;
-    const setup: AttackSetup = { ...spec, payload_sets: stored ? sets : null };
+    const { confirm_requests: _, ...asked } = spec;
+    const setup: AttackSetup = { ...asked, payload_sets: stored ? sets : null };
     const entry = { attack, results: [] as AttackResult[], setup, note: stored ? null : 'The payloads were too large to store (more than 5 MiB). Give them again to repeat this attack.', concurrency: spec.concurrency, make, timer: undefined as NodeJS.Timeout | undefined };
     attacks.push(entry);
     entry.timer = setInterval(() => step(entry), Math.max(150, spec.delay_ms));
     return attack;
   }
+
+  /** `port`, `hide_source` and `hide_host`: not in the contract yet. */
+  let narrows = true;
 
   function list(q: URLSearchParams) {
     const text = q.get('q')?.toLowerCase();
@@ -227,6 +241,7 @@ export function mockBackend(): Plugin {
       if (status && (status.endsWith('xx') ? Math.floor((f.status ?? 0) / 100) !== Number(status[0]) : String(f.status) !== status)) continue;
       if (q.get('host') && f.host.toLowerCase() !== q.get('host')!.toLowerCase()) continue;
       if (q.get('mime') && f.mime !== q.get('mime')) continue;
+      if (narrows && !shownHere(f, { port: Number(q.get('port') ?? 0) || undefined, hide_source: (q.get('hide_source') ?? '') as Flow['source'] | '', hide_host: q.get('hide_host') ?? '' })) continue;
       if (text && !`${f.method} ${f.host}${f.path} ${f.comment}`.toLowerCase().includes(text)) {
         if (!q.get('search_bodies')) continue;
         const d = detailFor(s);
@@ -266,6 +281,7 @@ export function mockBackend(): Plugin {
       Object.assign(intercept, { enabled: false, responses: false, scope_only: false });
       passed = lose = 0;
       full = false;
+      narrows = true;
       seq++;
     } else if (name === 'fill') {
       intercept.enabled = true;
@@ -283,9 +299,28 @@ export function mockBackend(): Plugin {
         holdNew();
         if (--left <= 0) clearInterval(churn);
       }, body.ms);
+    } else if (name === 'scope') {
+      // A change made elsewhere. `bare`: an event that says nothing, as the backend sends today.
+      // `silent`: the event is lost.
+      if (body.silent) scope = body.scope;
+      else if (body.bare) {
+        scope = body.scope;
+        emit({ type: 'scope.changed' });
+      } else setScope(body.scope, body.origin);
+    } else if (name === 'storage') {
+      storage = { ...storage, ...body };
+      emit({ type: 'storage.changed', storage });
+    } else if (name === 'note-flow') {
+      const s = makeFlow(nextId++, Date.now());
+      Object.assign(s.flow, { method: 'GET', path: '/cut', status: 200, error: 'note: not recorded whole (memory)', source: 'proxy', is_websocket: false, reused: true, retried: true });
+      add(s);
+      return { id: s.flow.id };
+    } else if (name === 'filters') {
+      narrows = body.on;
     } else if (name === 'attacks') {
       // For attacks from before setups were stored, and for payloads too large to store.
       storable = body.storable ?? 5 * 1024 * 1024;
+      confirmAbove = body.confirmAbove ?? 20_000;
       if (body.forget) for (const a of attacks) a.setup = null;
     } else if (name === 'lose') lose = body.events;
     else if (name === 'close') for (const ws of sockets) ws.close(body.code, 'events were lost: reload');
@@ -297,6 +332,9 @@ export function mockBackend(): Plugin {
       Object.assign(s.flow, { method: 'GET', path: '/long?q=' + 'a'.repeat(6000) + 'END', error: null, status: 200, source: 'proxy', is_websocket: false });
       add(s);
       return { id: s.flow.id };
+    } else if (name === 'long-held') {
+      intercept.enabled = true;
+      holdNew('/long/' + 'segment/'.repeat(60));
     } else if (name === 'ws-send') {
       const s = find(body.flow_id)!;
       const list = framesOf(s.flow);
@@ -309,13 +347,19 @@ export function mockBackend(): Plugin {
     return { seq, queued: queue.length, passed, sockets: sockets.size };
   }
 
-  const changed = (type: 'scope.changed' | 'rules.changed' | 'settings.changed') => emit({ type });
+  const changed = (type: 'rules.changed' | 'settings.changed') => emit({ type });
+  /** As asked of the backend: who changed the scope, and what it was before. */
+  function setScope(next: Scope, origin: 'ui' | 'mcp') {
+    const previous = scope;
+    scope = next;
+    emit({ type: 'scope.changed', origin, previous, scope });
+  }
 
   function route(method: string, path: string, q: URLSearchParams, body: any): unknown {
     let m: RegExpExecArray | null;
     const at = `${method} ${path}`;
     if (method === 'POST' && path.startsWith('/_mock/')) return control(path.slice(7), body);
-    if (at === 'GET /status') return { version: '0.1.0-mock', project: 'default', proxy_addr: '127.0.0.1:9080', app_addr: '127.0.0.1:9081', intercept: { enabled: intercept.enabled, responses: intercept.responses, queued: queue.length }, flows: flows.length, ca_sha256: createHash('sha256').update('mock ca').digest('hex') };
+    if (at === 'GET /status') return { version: '0.1.0-mock', project: 'default', proxy_addr: '127.0.0.1:9080', app_addr: '127.0.0.1:9081', intercept: { enabled: intercept.enabled, responses: intercept.responses, queued: queue.length }, flows: flows.length, storage, ca_sha256: createHash('sha256').update('mock ca').digest('hex') };
     if (at === 'GET /flows') return list(q);
     if (at === 'DELETE /flows') {
       const ids: number[] | undefined = body?.ids ?? q.get('ids')?.split(',').map(Number);
@@ -342,7 +386,8 @@ export function mockBackend(): Plugin {
       return { messages: rest.slice(0, limit), more: rest.length > limit };
     }
     if (at === 'GET /sitemap') return sitemap(!!q.get('scope_only'));
-    if (at === 'GET /intercept') return interceptState();
+    const bodies = q.get('bodies') !== '0';
+    if (at === 'GET /intercept') return interceptState(bodies);
     if ((m = /^\/intercept\/(\d+)$/.exec(path))) {
       const item = queue.find((x) => x.id === Number(m![1]));
       return item ?? fail(404, 'That message is no longer held.');
@@ -353,7 +398,7 @@ export function mockBackend(): Plugin {
       const released = take((i) => body.enabled === false || (body.responses === false && i.kind === 'response'));
       changed_(null, released.map((i) => i.id));
       released.forEach(release);
-      return interceptState();
+      return interceptState(bodies);
     }
     if (at === 'POST /intercept/forward_all') {
       const items = take(() => true);
@@ -374,10 +419,7 @@ export function mockBackend(): Plugin {
       return { ok: true };
     }
     if (path === '/scope') {
-      if (method === 'PUT') {
-        scope = body;
-        changed('scope.changed');
-      }
+      if (method === 'PUT') setScope(body, 'ui');
       return scope;
     }
     if (path === '/rules') {
@@ -413,6 +455,10 @@ export function mockBackend(): Plugin {
         clearInterval(a.timer);
         attacks.splice(i, 1);
         return { ok: true };
+      }
+      if (method === 'PATCH') {
+        a.attack.name = body.name;
+        return a.attack;
       }
       if (method === 'GET' && !m[2]) return { attack: a.attack, setup: a.setup, payloads_note: a.note };
       if (m[2] === 'results') {

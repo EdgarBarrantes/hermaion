@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import Overlays from './components/Overlays.svelte';
+  import ScopeBanner from './components/ScopeBanner.svelte';
   import Decoder from './screens/Decoder.svelte';
   import History from './screens/History.svelte';
   import Intercept from './screens/Intercept.svelte';
@@ -89,12 +90,15 @@
   </nav>
 
   <main>
-    {#each SCREENS as s (s.id)}
-      {#if visited[s.id]}
-        {const View = $derived(views[s.id])}
-        <div class={['screen', { hidden: app.screen !== s.id }]}><View /></div>
-      {/if}
-    {/each}
+    <ScopeBanner />
+    <div class="screens">
+      {#each SCREENS as s (s.id)}
+        {#if visited[s.id]}
+          {const View = $derived(views[s.id])}
+          <div class={['screen', { hidden: app.screen !== s.id }]}><View /></div>
+        {/if}
+      {/each}
+    </div>
   </main>
 
   <footer>
@@ -103,6 +107,7 @@
     <button class={['chip', { on: hold.state.enabled }]} onclick={toggleIntercept} title="Alt+I">Intercept {hold.state.enabled ? 'on' : 'off'}</button>
     {#if held}<button class="chip alert" onclick={() => go('intercept')}>{held} held, waiting for you</button>{/if}
     {#if passed}<button class="chip passed" onclick={() => go('intercept')}>{passedNote(passed)}</button>{/if}
+    {#if app.storage?.full}<span role="alert"><button class="chip alert" onclick={() => go('settings')}>Project is full: new bodies are not stored. Delete flows or raise the limit in Settings.</button></span>{/if}
     <span class="wire" title="Latest responses, coloured by status class" aria-hidden="true">
       {#each app.wire as w, i (i)}<i class={w.cls}></i>{/each}
     </span>
@@ -121,7 +126,8 @@
   nav button:hover { color: var(--text); }
   nav button.on { color: var(--text); background: var(--bg); border-left-color: var(--out); }
   nav b { background: var(--held); color: var(--bg); border-radius: 8px; padding: 0 5px; font-size: 11px; }
-  main { grid-area: main; position: relative; min-width: 0; min-height: 0; }
+  main { grid-area: main; position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .screens { flex: 1; position: relative; min-height: 0; }
   .screen { position: absolute; inset: 0; }
   .hidden { display: none; }
   footer { grid-area: foot; display: flex; align-items: center; gap: 16px; padding: 0 10px; background: var(--panel); border-top: 1px solid var(--line); font-size: 12px; white-space: nowrap; overflow: hidden; }

@@ -4,7 +4,7 @@ import type { HeldItem, InterceptItem } from '../lib/types';
 
 /** Item ids start again when Hermes restarts, so an id alone does not name a message. */
 export const sameHeld = (a: HeldItem, b: HeldItem) =>
-  a.id === b.id && a.flow_id === b.flow_id && a.kind === b.kind && (!a.message || !b.message || a.message.raw_b64 === b.message.raw_b64);
+  a.id === b.id && a.flow_id === b.flow_id && a.kind === b.kind && a.summary.ts === b.summary.ts && (!a.message || !b.message || a.message.raw_b64 === b.message.raw_b64);
 
 export class Drafts<T> {
   private map = new Map<number, { item: InterceptItem; value: T }>();

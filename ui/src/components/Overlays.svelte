@@ -4,14 +4,21 @@
   import { newTab } from '../state/repeater.svelte';
   import { forwardEverything } from '../state/held.svelte';
 
-  type Command = { label: string; key?: string; run: () => void };
+  /** `words`: what else somebody may type to find it. */
+  type Command = { label: string; key?: string; words?: string; run: () => void };
+  const WORDS: Partial<Record<(typeof SCREENS)[number]['id'], string>> = {
+    decoder: 'encode decode url base64 hex html jwt hash gzip compare diff',
+    settings: 'certificate ca mcp match replace rules upstream timeouts theme',
+    target: 'scope site map',
+    history: 'requests flows traffic',
+  };
   const commands: Command[] = [
-    ...SCREENS.map((s, i) => ({ label: `Go to ${s.label}`, key: `Alt ${i + 1}`, run: () => go(s.id) })),
+    ...SCREENS.map((s, i) => ({ label: `Go to ${s.label}`, key: `Alt ${i + 1}`, words: WORDS[s.id], run: () => go(s.id) })),
     { label: 'Turn intercept on or off', key: 'Alt I', run: toggleIntercept },
     { label: 'Forward all held messages', run: forwardEverything },
     { label: 'New Repeater tab', run: () => { go('repeater'); newTab(); } },
     { label: 'Launch proxied browser', run: () => attempt(api.launchBrowser()) },
-    { label: 'Switch theme', run: toggleTheme },
+    { label: 'Switch theme', words: 'light dark mode colour color', run: toggleTheme },
     { label: 'Show keyboard shortcuts', key: '?', run: () => (app.help = true) },
   ];
 
@@ -25,7 +32,7 @@
 
   let filter = $state('');
   let index = $state(0);
-  const matches = $derived(commands.filter((c) => filter.toLowerCase().split(' ').every((w) => c.label.toLowerCase().includes(w))));
+  const matches = $derived(commands.filter((c) => filter.toLowerCase().split(' ').every((w) => `${c.label} ${c.words ?? ''}`.toLowerCase().includes(w))));
   let answer = $state('');
 
   $effect(() => {
@@ -116,9 +123,15 @@
 {#if app.ask}
   <div class="shade">
     <form class="box ask" onsubmit={(e) => { e.preventDefault(); app.ask?.done(answer); }}>
-      <label for="ask">{app.ask.title}</label>
-      <input id="ask" type="text" {@attach focus} bind:value={answer} />
-      <div class="row"><button type="button" class="btn" onclick={() => app.ask?.done(null)}>Cancel</button><button class="btn primary">Confirm</button></div>
+      {#if app.ask.yes}
+        <p class="question">{app.ask.title}</p>
+        <!-- The focus starts on Cancel, so a key still going down cannot confirm. -->
+        <div class="row"><button type="button" class="btn" {@attach focus} onclick={() => app.ask?.done(null)}>Cancel</button><button class="btn primary">{app.ask.yes}</button></div>
+      {:else}
+        <label for="ask">{app.ask.title}</label>
+        <input id="ask" type="text" {@attach focus} bind:value={answer} />
+        <div class="row"><button type="button" class="btn" onclick={() => app.ask?.done(null)}>Cancel</button><button class="btn primary">Confirm</button></div>
+      {/if}
     </form>
   </div>
 {/if}
@@ -143,6 +156,7 @@
   dl { display: grid; grid-template-columns: 160px 1fr; gap: 4px 8px; margin: 0; }
   dd { margin: 0; }
   .ask { padding: 14px; gap: 10px; }
+  .question { margin: 0; }
   .ask > input { border: 1px solid var(--line); border-radius: 4px; height: 28px; }
   .row { display: flex; justify-content: flex-end; gap: 8px; }
   .toasts { position: fixed; right: 12px; bottom: 34px; z-index: 30; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }

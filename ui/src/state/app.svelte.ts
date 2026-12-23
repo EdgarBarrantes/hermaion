@@ -1,7 +1,7 @@
 // Shared UI state and the actions several screens use.
 import { api } from '../lib/api';
 import { connectEvents, type Connection } from '../lib/events';
-import type { Attack, InterceptStep, ServerEvent, Status } from '../lib/types';
+import type { Attack, InterceptStep, ServerEvent, Status, Storage } from '../lib/types';
 import { emptyQueue, QueueSync } from './queue';
 
 export const SCREENS = [
@@ -23,9 +23,12 @@ export const app = $state({
   screen: (SCREENS.some((s) => s.id === initial) ? initial : 'history') as ScreenId,
   connection: 'connecting' as Connection,
   status: null as Status | null,
+  /** The room the project takes, from the status and then from its event. */
+  storage: null as Storage | null,
   toasts: [] as { id: number; text: string; bad: boolean }[],
   menu: null as { x: number; y: number; items: MenuItem[] } | null,
-  ask: null as { title: string; value: string; done: (v: string | null) => void } | null,
+  /** A question for a line of text, or with `yes` one that is only confirmed. */
+  ask: null as { title: string; value: string; yes?: string; done: (v: string | null) => void } | null,
   palette: false,
   help: false,
   light: localStorage.getItem('hermes.theme') === 'light',
@@ -37,6 +40,8 @@ export const app = $state({
 /** The held queue. Replaced whole, never changed in place, so 500 entries stay cheap. */
 class Held {
   state = $state.raw(emptyQueue());
+  /** False while the queue has not been read: an empty list then says nothing. */
+  known = $state(false);
 }
 export const held = new Held();
 
@@ -69,6 +74,13 @@ export function ask(title: string, value = ''): Promise<string | null> {
   });
 }
 
+/** Asks before doing something large. `yes` names the button that does it. */
+export function confirmIt(title: string, yes: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    app.ask = { title, value: '', yes, done: (v) => ((app.ask = null), resolve(v !== null)) };
+  });
+}
+
 export function openMenu(e: MouseEvent | { x: number; y: number }, items: MenuItem[]) {
   if ('preventDefault' in e) e.preventDefault();
   app.menu = { x: 'clientX' in e ? e.clientX : e.x, y: 'clientY' in e ? e.clientY : e.y, items };
@@ -97,7 +109,7 @@ export function listen(l: Listener) {
 
 const queue = new QueueSync(
   () => api.intercept(),
-  (s) => (held.state = s),
+  (s) => ((held.state = s), (held.known = queue.known)),
   (e) => toast(e instanceof Error ? e.message : String(e), true),
 );
 export const loadIntercept = () => queue.load();
@@ -110,10 +122,16 @@ export async function setIntercept(patch: { enabled?: boolean; responses?: boole
 }
 export const toggleIntercept = () => setIntercept({ enabled: !held.state.enabled });
 
+let projectKnown: (name: string) => void;
+/** The open project, once Hermes has said. What this browser keeps is kept per project. */
+export const project = new Promise<string>((resolve) => (projectKnown = resolve));
+
 export async function loadStatus() {
   const s = await attempt(api.status());
+  projectKnown(s?.project ?? 'default');
   if (s) {
     app.status = s;
+    app.storage = s.storage ?? null;
     app.flowCount = s.flows;
   }
 }
@@ -126,6 +144,7 @@ export function start(): () => void {
       app.connection = s;
       // The queue is read once the events are coming, so that no step falls in between. With
       // the events refused it is read anyway.
+      if (s === 'closed') queue.forget();
       if ((s === 'open' && !opened) || s === 'full') queue.load();
       if (s === 'open') {
         opened = true;
@@ -143,6 +162,7 @@ export function start(): () => void {
       for (const e of batch) {
         if (e.type === 'intercept.changed') steps.push(e);
         else if (e.type === 'flow.new') added++;
+        else if (e.type === 'storage.changed') app.storage = e.storage;
         else if (e.type === 'flows.cleared') {
           app.flowCount = added = 0;
           app.wire = [];

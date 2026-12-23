@@ -238,13 +238,17 @@ describe('attacks', () => {
     await t.page.getByRole('textbox', { name: 'Payloads, one per line' }).fill('other');
     await button('Repeat').click();
     await expect.poll(() => posted.length).toBe(2);
-    expect(posted[1]).toEqual(first);
+    // The same attack in all but its name, which is counted up so the two can be told apart.
+    expect({ ...posted[1], name: first.name }).toEqual(first);
     await button('Load into form').click();
     expect(await count().textContent()).toBe('1 position');
     expect(await t.page.getByRole('textbox', { name: 'Payloads, one per line' }).inputValue()).toBe('P');
     await button('Start attack Ctrl Enter').click();
     await expect.poll(() => posted.length).toBe(3);
-    expect(posted[2]).toEqual(first);
+    expect({ ...posted[2], name: first.name }).toEqual(first);
+    const names = posted.map((p) => p.name as string);
+    expect(new Set(names).size).toBe(3);
+    for (const name of names) expect(name).toMatch(/^POST \/x( \(\d+\))?$/);
   });
 
   it('says why when payloads were not stored or nothing was', async () => {

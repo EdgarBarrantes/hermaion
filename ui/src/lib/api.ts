@@ -40,7 +40,8 @@ function query(params: Record<string, unknown>): string {
   return s ? '?' + s : '';
 }
 
-export type AttackSpec = AttackSetup & { payload_sets: string[][] };
+/** `confirm_requests`: the number of requests, sent only once the user has confirmed it. */
+export type AttackSpec = AttackSetup & { payload_sets: string[][]; confirm_requests?: number };
 
 export const api = {
   status: () => call<Status>('GET', '/status'),
@@ -55,9 +56,10 @@ export const api = {
   wsMessages: (id: number, after_id?: number, limit = 1000) =>
     call<{ messages: WsMessage[]; more?: boolean }>('GET', `/flows/${id}/ws` + query({ after_id, limit })),
   sitemap: (scope_only: boolean) => call<{ hosts: SitemapHost[] }>('GET', '/sitemap' + query({ scope_only })),
-  intercept: () => call<InterceptState>('GET', '/intercept'),
+  // Without the messages: each is read when it is opened.
+  intercept: () => call<InterceptState>('GET', '/intercept?bodies=0'),
   interceptItem: (id: number) => call<InterceptItem>('GET', `/intercept/${id}`),
-  setIntercept: (p: { enabled?: boolean; responses?: boolean; scope_only?: boolean }) => call<InterceptState>('PUT', '/intercept', p),
+  setIntercept: (p: { enabled?: boolean; responses?: boolean; scope_only?: boolean }) => call<InterceptState>('PUT', '/intercept?bodies=0', p),
   forward: (id: number, raw_b64?: string) => call<{ ok: boolean }>('POST', `/intercept/${id}/forward`, raw_b64 === undefined ? {} : { raw_b64 }),
   drop: (id: number) => call<{ ok: boolean }>('POST', `/intercept/${id}/drop`, {}),
   forwardAll: () => call<{ forwarded: number }>('POST', '/intercept/forward_all', {}),
@@ -75,6 +77,8 @@ export const api = {
   results: (id: number, after_n = 0, limit = 1000) =>
     call<{ attack: Attack; results: AttackResult[] }>('GET', `/intruder/attacks/${id}/results` + query({ after_n, limit })),
   attackAction: (id: number, action: 'pause' | 'resume' | 'stop') => call<Attack>('POST', `/intruder/attacks/${id}/${action}`, {}),
+  /** Not in the contract yet: a Hermes without it answers 404 or 405. */
+  renameAttack: (id: number, name: string) => call<Attack>('PATCH', `/intruder/attacks/${id}`, { name }),
   deleteAttack: (id: number) => call<{ ok: boolean }>('DELETE', `/intruder/attacks/${id}`),
   launchBrowser: (url?: string) => call<{ ok: boolean; pid: number }>('POST', '/browser/launch', url ? { url } : {}),
   settings: () => call<Settings>('GET', '/settings'),

@@ -1,12 +1,15 @@
 <script lang="ts">
   import { api } from '../lib/api';
   import { b64ToBytes, bytesToB64 } from '../lib/bytes';
-  import { duration, size, statusClass } from '../lib/format';
+  import { duration, failureOf, noteOf, RETRIED, REUSED, size, statusClass } from '../lib/format';
   import { authority, CHUNKS_MISSING, chunksMissing, defaultPort, fromEditable, headerValue, parseHead, setHeader, setHttpVersion, splitMessage, toEditable, type EditableMessage } from '../lib/http';
   import { restoreSend } from '../lib/resend';
   import type { FlowDetail, RepeaterTab, Scheme } from '../lib/types';
   import CodeEditor from '../components/CodeEditor.svelte';
+  import LineWarning from '../components/LineWarning.svelte';
   import MessageView from '../components/MessageView.svelte';
+  import { applyChanges, requestLineProblem } from '../lib/requestline';
+  import { sentKnowingly } from '../state/knowingly.svelte';
   import Split from '../components/Split.svelte';
   import { app, ask, attempt, openMenu } from '../state/app.svelte';
   import { sendToIntruder } from '../state/intruder.svelte';
@@ -30,6 +33,18 @@
     tab.raw_b64 = bytesToB64(fromEditable(edit));
     meta = { id: tab.id, b64: tab.raw_b64, edit };
     save();
+  }
+
+  const problem = $derived(tab ? requestLineProblem(editorText) : null);
+  const warning = $derived(problem && !sentKnowingly.has(problem.line) ? problem : null);
+  /** The request line a send was held back for. */
+  let stopped = $state('');
+  /** Sends, unless the request line has bytes the user has not been told about. */
+  function trySend(t: RepeaterTab) {
+    // The editor has just told its text, so this is read again here.
+    const p = requestLineProblem(editable(t).text);
+    if (p && !sentKnowingly.has(p.line)) stopped = p.line;
+    else send(t);
   }
 
   let response = $state.raw<FlowDetail | null>(null);
@@ -106,7 +121,7 @@
     if (app.screen !== 'repeater' || app.palette || app.help || app.ask) return;
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.defaultPrevented && tab) {
       e.preventDefault();
-      send(tab);
+      trySend(tab);
     } else if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
       e.preventDefault();
       step(e.key === 'ArrowLeft' ? -1 : 1);
@@ -146,7 +161,7 @@
       {#if rep.sending[tab.id]}
         <button class="btn" onclick={() => rep.sending[tab.id].abort()}>Cancel</button>
       {:else}
-        <button class="btn primary" disabled={!tab.target.host} onclick={() => send(tab)}>Send <kbd>Ctrl Enter</kbd></button>
+        <button class="btn primary" disabled={!tab.target.host} onclick={() => trySend(tab)}>Send <kbd>Ctrl Enter</kbd></button>
       {/if}
       <button class="btn" aria-label="Previous send" title="Previous send (Alt+Left)" disabled={ui.at <= 0} onclick={() => step(-1)}>◀</button>
       <span class="mono dim">{tab.history.length ? `${ui.at + 1} / ${tab.history.length}` : 'not sent'}</span>
@@ -162,14 +177,17 @@
             <div class="bar">
               <h2 class="out-title">Request</h2>
               <span class="grow hint">Edit anything. Hermes sends the bytes as written.</span>
-              <button class="btn plain" onclick={() => tab.history[ui.at] && sendToIntruder(tab.history[ui.at])} disabled={ui.at < 0} title="Send the last sent request to Intruder">To Intruder</button>
+              <button class="btn plain" onclick={() => tab.history[ui.at] && sendToIntruder(tab.history[ui.at], { updateLength: ui.updateLength })} disabled={ui.at < 0} title="Send the last sent request to Intruder">To Intruder</button>
             </div>
             {#if unframed}<div class="bar hint" role="status">{CHUNKS_MISSING}</div>{/if}
             <div class="fill">
               {#key tab.id}
-                <CodeEditor value={editorText} onchange={edited} onsubmit={() => send(tab)} label="Request editor" />
+                <CodeEditor value={editorText} onchange={edited} onsubmit={() => trySend(tab)} label="Request editor" />
               {/key}
             </div>
+            {#if warning}
+              <LineWarning problem={warning} stopped={stopped === warning.line} onencode={() => edited(applyChanges(editorText, warning.changes))} onsend={() => { sentKnowingly.add(warning.line); send(tab); }} />
+            {/if}
           </div>
         {/snippet}
         {#snippet b()}
@@ -179,11 +197,13 @@
               <div class="bar mono">
                 <strong class={statusClass(response.status)}>{response.status ?? 'No response'}</strong>
                 <span>{size(response.resp_len)}</span><span>{duration(response.duration_ms)}</span>
-                <span class="dim">{response.error ?? ''}</span>
+                {#if response.reused}<span class="dim" title={REUSED}>reused connection</span>{/if}
+                {#if response.retried}<span class="dim" title={RETRIED}>sent twice</span>{/if}
+                <span class="dim" title={noteOf(response.error) || failureOf(response.error)}>{noteOf(response.error) || failureOf(response.error)}</span>
               </div>
             {/if}
             <div class="fill">
-              <MessageView side="response" message={response?.response ?? null} empty={rep.sending[tab.id] ? 'Sending' : 'Press Ctrl+Enter to send and see the response here.'} />
+              <MessageView side="response" message={response?.response ?? null} empty={rep.sending[tab.id] ? 'Sending' : rep.errors[tab.id] ? 'No response.' : 'Press Ctrl+Enter to send and see the response here.'} />
             </div>
           </div>
         {/snippet}

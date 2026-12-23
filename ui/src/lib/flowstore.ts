@@ -141,7 +141,19 @@ export function statusMatches(filter: string, status: number | null): boolean {
 }
 
 /** Client copy of the server filter, for live events. Not used for text search (`q`). */
+/** The name a flow's host is hidden under. */
+export const hostKey = (f: { host: string; port: number }) => `${f.host}:${f.port}`.toLowerCase();
+
+/** The filters that a server from before them ignores: port and what is hidden. */
+export function shownHere(f: Flow, query: FlowQuery): boolean {
+  if (query.port && f.port !== query.port) return false;
+  if (query.hide_source && f.source === query.hide_source) return false;
+  if (query.hide_host && query.hide_host.toLowerCase().split(',').includes(hostKey(f))) return false;
+  return true;
+}
+
 export function flowMatches(f: Flow, query: FlowQuery): boolean {
+  if (!shownHere(f, query)) return false;
   if (query.scope_only && !f.in_scope) return false;
   if (query.source && f.source !== query.source) return false;
   if (query.method && f.method.toLowerCase() !== query.method.toLowerCase()) return false;
