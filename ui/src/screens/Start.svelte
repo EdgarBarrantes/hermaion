@@ -20,6 +20,7 @@
     ['Try a list of passwords, ids or payloads', 'intruder', 'Intruder'],
     ['Read a cookie, token or encoded text', 'decoder', 'Decoder'],
     ['See the pages of a site, and choose what to test', 'target', 'Target'],
+    ['Make it do something new, with your own extension', 'extensions', 'Extensions'],
     ['Use your own browser or an AI assistant', 'settings', 'Settings'],
   ];
 </script>

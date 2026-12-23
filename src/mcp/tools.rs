@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::view::{self, DEFAULT_BODY, MAX_BODY, Window};
-use super::{active, codecs};
+use super::{active, codecs, extensions};
 use crate::api::ApiError;
 use crate::app::App;
 use crate::gate::{self, ScopeGate};
@@ -70,6 +70,9 @@ pub async fn call(app: &std::sync::Arc<App>, name: &str, a: Value) -> Option<Out
         "intruder_stop" => active::intruder_stop(app, a).await,
         "encode_decode" => encode_decode(a),
         "list_ws_messages" => list_ws_messages(app, a).await,
+        "list_extensions" => extensions::list(app, a),
+        "run_extension_tool" => extensions::run(app, a).await,
+        "extension_guide" => extensions::guide(app, a),
         _ => return None,
     })
 }
@@ -156,7 +159,7 @@ fn with(mut base: Value, extra: impl IntoIterator<Item = (&'static str, Value)>)
 fn filters() -> Value {
     json!({
         "scope_only": boolean("Only flows in scope"),
-        "source": { "type": "string", "enum": ["proxy", "repeater", "intruder", "mcp"] },
+        "source": { "type": "string", "enum": ["proxy", "repeater", "intruder", "mcp", "extension"] },
         "method": string("HTTP method"),
         "status": string("A code like 200 or a class like 4xx"),
         "host": string("Exact host name"),
@@ -392,6 +395,7 @@ pub fn list() -> Vec<Value> {
         }),
         &["flow_id"],
     ));
+    tools.extend(extensions::tools());
     tools
 }
 
@@ -408,7 +412,7 @@ async fn status(app: &App, a: Value) -> Outcome {
     Ok(format!(
         "Hermaion {} running, project {}\nproxy {}\nui http://{}/\nflows {flows}\nscope: {} include, \
          {} exclude rules{}\nintercept: enabled={enabled} responses={responses} \
-         scope_only={scope_only} held={queued}{}",
+         scope_only={scope_only} held={queued}{}{}",
         env!("CARGO_PKG_VERSION"),
         app.project,
         app.proxy_addr,
@@ -425,6 +429,17 @@ async fn status(app: &App, a: Value) -> Outcome {
              heads. Tell the user; deleting flows or raising the limit helps"
         } else {
             ""
+        },
+        match app.extensions.tools() {
+            tools if tools.is_empty() => String::new(),
+            tools => {
+                let names = tools.iter().map(|(x, t)| format!("{x}/{}", t.name));
+                let names: Vec<String> = names.collect();
+                format!(
+                    "\ntools of extensions (see list_extensions): {}",
+                    names.join(", ")
+                )
+            }
         },
     ))
 }

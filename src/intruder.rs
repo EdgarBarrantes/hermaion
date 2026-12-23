@@ -134,7 +134,7 @@ pub(crate) async fn start(
             "this attack would send {total} requests; the limit is {MAX_TOTAL}"
         )));
     }
-    if origin == Origin::Mcp {
+    if origin != Origin::Ui {
         // Payloads can land in the path or the Host header, so every request is checked.
         let gate = ScopeGate::new(app.scope(), &target)?;
         let updates = spec.update_content_length;

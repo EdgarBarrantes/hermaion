@@ -3,6 +3,7 @@
   import Overlays from './components/Overlays.svelte';
   import ScopeBanner from './components/ScopeBanner.svelte';
   import Decoder from './screens/Decoder.svelte';
+  import Extensions from './screens/Extensions.svelte';
   import History from './screens/History.svelte';
   import Intercept from './screens/Intercept.svelte';
   import Intruder from './screens/Intruder.svelte';
@@ -16,7 +17,7 @@
   import { STEPS, steps, toggleGuide } from './state/steps.svelte';
   import { passedNote } from './lib/format';
 
-  const views = { start: Start, history: History, intercept: Intercept, target: Target, repeater: Repeater, intruder: Intruder, decoder: Decoder, settings: Settings };
+  const views = { start: Start, history: History, intercept: Intercept, target: Target, repeater: Repeater, intruder: Intruder, decoder: Decoder, extensions: Extensions, settings: Settings };
   // A screen is built on first visit and then kept, so editors and scroll positions survive.
   let visited = $state<Partial<Record<ScreenId, boolean>>>({ history: true });
   $effect.pre(() => {
@@ -51,7 +52,7 @@
       consume();
       app.palette = !app.palette;
     } else if (app.ask || app.palette) return;
-    else if (e.altKey && /^Digit[0-7]$/.test(e.code)) {
+    else if (e.altKey && /^Digit[0-8]$/.test(e.code)) {
       consume();
       go(SCREENS[Number(e.code.slice(5))].id);
     } else if (e.altKey && e.code === 'KeyI') {
@@ -61,7 +62,7 @@
       if (e.key === '?') {
         consume();
         app.help = !app.help;
-      } else if (app.screen !== 'history' && /^[0-7]$/.test(e.key)) {
+      } else if (app.screen !== 'history' && /^[0-8]$/.test(e.key)) {
         consume();
         go(SCREENS[Number(e.key)].id);
       }

@@ -34,6 +34,7 @@ hermaion/
     store.rs            SQLite (rusqlite, bundled), one file per project
     scope.rs            scope rules
     rules.rs            match and replace
+    extensions/         extensions: the folder, one process each, `hermaion extension check`
     lab.rs              the practice lab, embedded: `hermaion learn` unpacks it and runs it with Node
     intruder.rs         attacks (runs the engine from hermaion-sender, stores results)
     api/                axum routes, events, embedded UI
@@ -43,6 +44,7 @@ hermaion/
                         intruder position parsing and the four payload modes
   ui/                   Svelte 5 + Vite + TypeScript, built to ui/dist
   lab/                  the practice lab and its course (Node, no packages), embedded in the binary
+  extensions/           the guide, the JavaScript and Python runners, starter files and examples, embedded
   install.sh            builds and installs for one user; makes an archive for other computers
   tests/                integration tests against local test servers only
 ```
@@ -103,8 +105,8 @@ other name gets a TLS alert), and the last 1024 used are kept.
 3. **The proxy never proxies to its own app listener** and never intercepts it. On Hermaion's own
    ports every link-local address is refused, and with an upstream proxy so is a name Hermaion
    cannot resolve itself.
-4. **Active tools respect scope when driven by MCP.** `send_request` and intruder attacks started
-   over MCP are refused when the target is out of scope, and refused altogether while the scope
+4. **Active tools respect scope when driven by MCP or an extension.** `send_request`, intruder attacks
+   started over MCP and what an extension sends through Hermaion are refused when the target is out of scope, and refused altogether while the scope
    is empty. The UI can send anywhere (the user typed it). A path has to be in scope however a
    server may read it (`/app/..%2fadmin` is not in `/app` here), and a name is looked up only after
    the scope allowed it.
@@ -178,7 +180,7 @@ connection before its first request, as browsers do with spare ones, leaves noth
 type Flow = {
   id: number;            // rising, per project
   ts: number;            // ms since epoch, request start
-  source: "proxy" | "repeater" | "intruder" | "mcp";
+  source: "proxy" | "repeater" | "intruder" | "mcp" | "extension";
   method: string; scheme: "http" | "https"; host: string; port: number;
   path: string;          // path and query
   http_version: "1.0" | "1.1" | "2";
@@ -238,6 +240,14 @@ type Attack = { id: number; name: string; state: "running" | "paused" | "done" |
 type AttackResult = { n: number; payloads: string[]; flow_id: number; status: number | null;
                       resp_len: number | null; duration_ms: number | null; error: string | null;
                       reused: boolean; retried: boolean };   // as in Flow
+
+type Extension = { name: string; file: string; language: "javascript" | "python" | "other";
+                   description: string;        // the first comment of the file
+                   enabled: boolean; state: "off" | "starting" | "on" | "failed"; error: string | null;
+                   hooks: ("flow" | "request" | "response")[];   // these and tools: while it is on
+                   tools: { name: string; description: string; input: object }[];   // input: JSON Schema
+                   log: { ts: number; kind: "log" | "flag" | "error" | "note"; text: string;
+                          flow_id: number | null }[] };          // the latest 200
 
 type Storage = { used_bytes: number;    // in use in the project's database file
                  limit_bytes: number;   // the setting max_project_mb; 0 = no limit
@@ -315,6 +325,9 @@ All under `/api`, JSON in and out, errors as `{ "error": "text" }` with a 4xx/5x
 | GET `/ca.pem`, `/ca.der` | | the root certificate (never the key) |
 | POST `/browser/launch` | `{ url? }` | `{ ok, pid }` Chrome with its own profile, the proxy set, the CA trusted for that profile only |
 | POST `/lab/start` | | `{ http, https }`: the ports of the practice lab, started unless it runs. 409 with what to install when Node.js is missing |
+| GET `/extensions` | | `{ dir, extensions: Extension[] }` |
+| PUT `/extensions/{name}` | `{ enabled }` | same as GET. Turning on one that failed starts it again |
+| POST `/extensions` | `{ name, language, idea? }` | `{ file }`: made from a starter file, turned off. 409 with the reason when it cannot be |
 | GET, PUT `/settings` | `{ upstream_proxy, verify_upstream_tls, max_body_mb (0-512, default 10), record_memory_mb (1-65536, default 256), max_project_mb (default 4096, 0 = no limit), intercept_skip_mime: string[], max_proxy_connections (1-65536, default 512), client_idle_timeout_s (120), head_timeout_s (30), connect_timeout_s (15), response_timeout_s (120), body_idle_timeout_s (300) }` (the five timeouts are in seconds, 0 = no limit, see "Timeouts") | same |
 
 Intruder template: positions are given in one of two ways.
@@ -431,7 +444,7 @@ Details of the history, intercept and settings routes:
   added: { id: number; flow_id: number; kind: "request" | "response"; summary: Flow } | null;
   removed: number[] }
 { type: "intruder.progress"; attack: Attack; result: AttackResult | null }
-{ type: "scope.changed" | "rules.changed" | "settings.changed" }
+{ type: "scope.changed" | "rules.changed" | "settings.changed" | "extensions.changed" }
 { type: "storage.changed"; storage: Storage }     // the project became full, or is no longer
 ```
 
@@ -515,6 +528,11 @@ always relayed whole; only the record is cut, and says so.
 | Messages in `GET /intercept` | 16 MiB shown | `message: null` |
 | Texts of a flow in lists, events and `summary` in `GET /intercept` | 4096 bytes each | cut, ending in `…` |
 | Payload in `GET /flows/{id}/ws` | 16 MiB per answer | `more: true` |
+| Body shown to an extension | 8 MiB, decoded | it gets no body and cannot change it |
+| Waiting for one extension | 64 MiB, or 1000 calls | flows are skipped and counted in its log; messages go on unchanged |
+| An extension's answer to `request` or `response` | 5 s | the message goes on unchanged; three in a row stop the extension |
+| An extension's answer to `flow`, to a tool | 60 s, 120 s | an error in its log |
+| One line from an extension | 32 MiB | it is stopped |
 | Events waiting for one subscriber | 4 MiB, 5 s | disconnected |
 | Event subscribers | 32 | closed with code 4009 |
 
@@ -607,6 +625,26 @@ Every answer Hermaion makes itself has `X-Hermaion-Error: 1` and a `text/plain` 
 | 503 | over `max_proxy_connections` |
 | 504 | connecting, or the wait for the response head, timed out |
 
+## Extensions
+
+`extensions/GUIDE.md` is the contract with their authors, the protocol included. What it does not say:
+
+- Each runs as its own process in its own process group, with the runner of its language (`extension-host/`
+  in the data folder) or by itself, in the folder of its file. It is killed with its group when it is turned
+  off, reloaded, breaks a limit or Hermaion stops. A runner also ends when its stdin closes.
+- There is no sandbox. The user turns each one on; neither MCP nor a new file can. The names of those
+  turned on are kept in the project (`extensions`). A file that was deleted is turned off.
+- The folder is looked at every 500 ms. A changed file is loaded once it stayed the same for one look. In a
+  folder only files of code count, so an extension can keep data beside its `main`.
+- Order for a message: rules, extensions by name, Intercept. While one has `request` or `response`, such
+  bodies are held whole as for a body rule, with the same exceptions (event streams, over 64 MiB): then it is called
+  without a body and can change the head.
+- A changed head has to be a whole head with a readable first line, or it is ignored. A changed body goes
+  out uncompressed with its `Content-Length`. A response without a body cannot get one.
+- `flow` is called once per flow, when it has finished, for all sources but `extension`.
+- A flag adds `name: text` to the comment, and sets the highlight unless a stronger one is there
+  (red, orange, yellow, green, blue, purple).
+
 ## MCP
 
 Streamable HTTP at `http://127.0.0.1:9081/mcp`, and `hermaion mcp` as a stdio bridge to a running
@@ -616,7 +654,8 @@ instance for clients that only speak stdio. Tools (thin wrappers over the same f
 `annotate_flow`, `get_sitemap`, `get_scope`, `set_scope`, `send_request` (scope enforced),
 `intercept_status`, `intercept_set`, `intercept_forward`, `intercept_drop`,
 `intruder_start` (scope enforced), `intruder_results`, `intruder_stop`, `encode_decode`
-(url, base64, hex, html, jwt decode, hashes), `list_ws_messages`.
+(url, base64, hex, html, jwt decode, hashes), `list_ws_messages`, `list_extensions`,
+`run_extension_tool`, `extension_guide`.
 
 An error inside Hermaion is told to a model as such, with what it can do (try once more, then tell the
 user); the detail is in the log only, as with REST.

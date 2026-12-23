@@ -8,6 +8,7 @@
 mod active;
 pub mod bridge;
 mod codecs;
+mod extensions;
 mod tools;
 mod view;
 

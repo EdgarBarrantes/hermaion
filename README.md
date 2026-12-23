@@ -10,7 +10,7 @@
   <img alt="Linux" src="https://img.shields.io/badge/platform-Linux-informational">
   <img alt="Rust" src="https://img.shields.io/badge/backend-Rust-orange">
   <img alt="Svelte" src="https://img.shields.io/badge/UI-Svelte%205-ff3e00">
-  <img alt="MCP" src="https://img.shields.io/badge/MCP-18%20tools-8a2be2">
+  <img alt="MCP" src="https://img.shields.io/badge/MCP-21%20tools-8a2be2">
 </p>
 
 <p align="center"><img src="docs/img/intruder.png" alt="The Intruder screen with marked payload positions" width="860"></p>
@@ -28,6 +28,7 @@
   a practice lab of 28 vulnerable exercises, each with a flag to capture.
 - **Works with AI assistants.** Claude Code, Codex, Pi, or any MCP client, can read your history
   and send requests, but only inside the scope you set.
+- **Yours to extend.** Say what you want, and your AI assistant [writes the extension](#make-your-own-extensions).
 - **Private.** Everything listens on localhost unless you open the proxy to other machines
   yourself. No account, no telemetry, no cloud.
 
@@ -44,7 +45,7 @@ Each of these tools is good at something different:
 | [ZAP](https://www.zaproxy.org) | Free, Apache-2.0 | Yes | Yes | Official add-on (alpha) | Automated scans and CI |
 | [Open Suite](https://github.com/open-web-security/open-suite) | Free, AGPL-3.0 | Yes, the ZAP engine | Yes | Built in | A complete open source toolkit in one app |
 | [Caido](https://caido.io) | Free tier with limits, paid plans, proprietary | Not built in | Yes | Official skill, community server | A light, modern interface for manual testing |
-| **Hermaion** | Free, MIT | No | No | Built in | Learning web security hands-on, with a course and a lab built in; exact control over requests |
+| **Hermaion** | Free, MIT | No | Yes, one file in JavaScript or Python | Built in | Learning web security hands-on, with a course and a lab built in; exact control over requests |
 
 Compared in December 2026 from each project's own pages and general knowledge, not from
 side-by-side tests. These tools change quickly, so check their sites.
@@ -60,7 +61,8 @@ side-by-side tests. These tools change quickly, so check their sites.
 | **Decoder** | Chain URL, Base64, hex, HTML and gzip steps; decode JWTs; compute hashes |
 | **Target** | Site map and scope rules that decide what counts as yours to test |
 | **Rules** | Match and replace on requests and responses, with regular expressions |
-| **MCP server** | 18 tools for an AI assistant: read, search, send, attack, intercept |
+| **Extensions** | Teach it something new with one file of JavaScript or Python, written by you or your AI assistant |
+| **MCP server** | 21 tools for an AI assistant: read, search, send, attack, intercept, and those your extensions add |
 
 <p align="center"><img src="docs/img/history.png" alt="The History screen" width="860"></p>
 
@@ -165,6 +167,36 @@ in scope, and Hermaion refuses the rest. The tools are described in [docs/MCP.md
 
 Clients that speak MCP over stdio can use `hermaion mcp` as the command.
 
+## Make your own extensions
+
+An extension is one file with one function in it. No setup, nothing to import:
+
+```js
+// Marks pages that mention a password.
+export function flow(flow) {
+  if (flow.response?.body.includes('password')) flow.flag('mentions a password', 'red');
+}
+```
+
+It can watch traffic, change requests and responses on their way, or give your AI assistant a new tool.
+Python works just as well.
+
+1. Open the **Extensions** screen and say what it should do.
+2. Press **Copy request for your AI assistant** and paste it into Claude Code, Codex or Pi. Or press
+   **Create the file** and write it yourself from a commented example.
+3. Turn it on. It reloads every time the file is saved, and its log and errors show on the same screen.
+
+Three examples are there from the start. Turn on `upside-down` and reload a page.
+
+<p align="center"><img src="docs/img/extensions.png" alt="The Extensions screen" width="860"></p>
+
+> **When you send an agent to stare into the wrong site, the site stares back.** An extension runs as
+> you, with no sandbox, and reads whatever a site sends it. Stay in the lab, or on sites you are allowed
+> to test.
+
+Everything an extension can do is in [extensions/GUIDE.md](extensions/GUIDE.md), which fits in one read
+for you and for an assistant.
+
 ## Options
 
 ```sh
@@ -174,6 +206,8 @@ hermaion --help
 | Option | Default | Meaning |
 |---|---|---|
 | `learn` | | Start the practice lab too, and open the course. `learn --no-browser` opens no windows |
+| `extension new <name>` | | Start an extension from a commented example. Add `--python` for Python |
+| `extension check <file>` | | Try an extension on made-up traffic and show what it does |
 | `--open` | off | Open the UI in a browser window |
 | `--project <name>` | `default` | Keep separate history, scope and rules per project |
 | `--proxy-addr <addr>` | `127.0.0.1:9080` | Where the proxy listens |
@@ -185,7 +219,10 @@ hermaion --help
 
 - The UI, API and MCP server listen on localhost only, and that cannot be changed. The proxy does
   too, unless you start Hermaion with `--allow-remote`.
-- Requests an assistant sends over MCP are refused unless the target is in your scope.
+- Requests an assistant sends over MCP, or an extension sends through Hermaion, are refused unless the
+  target is in your scope.
+- No extension runs until you turn it on. After that it is a program like any other on your computer,
+  so read it first.
 - Traffic shown to an assistant is marked as untrusted data, so text planted in a web page is
   not taken for an instruction.
 - Your data stays on your computer, in `~/.local/share/hermaion`. Nothing is sent anywhere except the
@@ -222,6 +259,7 @@ tests may fail there until you allow them.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the design, the REST API, the events and the
   rules that do not change.
 - [docs/MCP.md](docs/MCP.md): the MCP tools.
+- [extensions/GUIDE.md](extensions/GUIDE.md): how to write an extension.
 - `src/` is the Rust backend, `crates/hermaion-sender/` the library that sends raw requests,
   `ui/` the Svelte interface, `lab/` the practice target.
 

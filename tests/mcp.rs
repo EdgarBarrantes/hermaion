@@ -10,7 +10,7 @@ use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-const TOOLS: [&str; 18] = [
+const TOOLS: [&str; 21] = [
     "status",
     "list_flows",
     "get_flow",
@@ -29,6 +29,9 @@ const TOOLS: [&str; 18] = [
     "intruder_stop",
     "encode_decode",
     "list_ws_messages",
+    "list_extensions",
+    "run_extension_tool",
+    "extension_guide",
 ];
 
 fn http() -> reqwest::Client {
@@ -240,7 +243,7 @@ async fn stateless_revision() {
 
     let body = request("tools/list", json!({}), "2026-07-28");
     let (_, reply) = post(&env, &body, &headers("tools/list")).await;
-    assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), 18);
+    assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), 21);
     assert!(reply["result"]["ttlMs"].is_number());
 
     let body = request("tools/call", json!({"name": "status"}), "2026-07-28");

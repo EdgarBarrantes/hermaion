@@ -41,6 +41,9 @@ Use your `--app-addr` port if you changed it. `claude mcp list` shows whether it
 | `intruder_stop` | Stop an attack. |
 | `encode_decode` | URL, base64, hex, HTML, JWT decode, md5 and SHA hashes. |
 | `list_ws_messages` | Messages of a WebSocket flow. |
+| `list_extensions` | The user's extensions: on or off, the tools they add, their log and errors. |
+| `run_extension_tool` | Call a tool that an extension adds. |
+| `extension_guide` | How to write an extension, and the folder for it. |
 
 ## Scope
 
@@ -50,6 +53,13 @@ unchanged, or dropping it, is always allowed. `set_scope` widens what a model ma
 let it reflect what you asked for, and read its result. Your client's permission prompts are
 the other guard: think before allowing `set_scope`, `send_request` and `intruder_start`
 without asking.
+
+## Extensions
+
+An assistant that can write files can make an extension: it reads `extension_guide`, writes the file, tries it
+with `hermaion extension check`, and after the user turned it on looks at `list_extensions` for its log.
+No tool turns an extension on: that is for the user, on the Extensions screen. Tools of extensions are
+called through `run_extension_tool`, so a new one works at once, without connecting again.
 
 ## Line endings
 

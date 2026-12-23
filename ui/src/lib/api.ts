@@ -1,5 +1,5 @@
 // Typed client for the REST routes. Same origin, relative URLs.
-import type { LabPorts, Attack, AttackDetail, AttackResult, AttackSetup, Flow, FlowDetail, FlowQuery, InterceptItem, InterceptState, RepeaterTab, ReplaceRule, Scope, Settings, SitemapHost, Status, Target, WsMessage } from './types';
+import type { LabPorts, Attack, AttackDetail, AttackResult, AttackSetup, Extension, Flow, FlowDetail, FlowQuery, InterceptItem, InterceptState, RepeaterTab, ReplaceRule, Scope, Settings, SitemapHost, Status, Target, WsMessage } from './types';
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -82,6 +82,9 @@ export const api = {
   deleteAttack: (id: number) => call<{ ok: boolean }>('DELETE', `/intruder/attacks/${id}`),
   startLab: () => call<LabPorts>('POST', '/lab/start'),
   launchBrowser: (url?: string) => call<{ ok: boolean; pid: number }>('POST', '/browser/launch', url ? { url } : {}),
+  extensions: () => call<{ dir: string; extensions: Extension[] }>('GET', '/extensions'),
+  setExtension: (name: string, enabled: boolean) => call<{ dir: string; extensions: Extension[] }>('PUT', `/extensions/${encodeURIComponent(name)}`, { enabled }),
+  newExtension: (p: { name: string; language: 'javascript' | 'python'; idea: string }) => call<{ file: string }>('POST', '/extensions', p),
   settings: () => call<Settings>('GET', '/settings'),
   setSettings: (s: Settings) => call<Settings>('PUT', '/settings', s),
 };

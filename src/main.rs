@@ -40,6 +40,78 @@ enum Command {
         #[arg(long)]
         no_browser: bool,
     },
+    /// Make your own extensions: watch traffic, change it, or add tools for an AI assistant
+    #[command(alias = "ext")]
+    Extension {
+        #[command(subcommand)]
+        action: Extension,
+    },
+}
+
+#[derive(clap::Subcommand)]
+enum Extension {
+    /// Start a new one from a commented example, and say where it is
+    New {
+        /// Letters, digits, - and _
+        name: String,
+        /// In Python instead of JavaScript
+        #[arg(long)]
+        python: bool,
+    },
+    /// Try one on made-up traffic and show what it does. Hermaion need not be running
+    Check {
+        file: PathBuf,
+        /// Call this tool of it instead
+        #[arg(long)]
+        tool: Option<String>,
+        /// The arguments of the tool, as JSON
+        #[arg(long, default_value = "{}", requires = "tool")]
+        args: String,
+    },
+    /// Print how to write one, for you or your AI assistant
+    Guide,
+}
+
+async fn extension(action: Extension, data_dir: PathBuf) -> Result<()> {
+    use hermaion::extensions::{self, Language};
+    let dir = data_dir.join("extensions");
+    let mut out = std::io::stdout();
+    match action {
+        Extension::New { name, python } => {
+            let dir = extensions::prepare(&data_dir)?;
+            let language = if python {
+                Language::Python
+            } else {
+                Language::JavaScript
+            };
+            let file = extensions::create(&dir, &name, language, "")?;
+            let file = file.display();
+            writeln!(
+                out,
+                "Made {file}\n\n1. Edit it, or give it to your AI assistant together with \
+                 {}\n2. Try it:  hermaion extension check {file}\n3. Turn it on in Hermaion, on the \
+                 Extensions screen. From then on it reloads whenever you save.",
+                dir.join("GUIDE.md").display()
+            )?;
+        }
+        Extension::Check { file, tool, args } => {
+            let args: serde_json::Value =
+                serde_json::from_str(&args).context("--args is not valid JSON")?;
+            let tool = tool.map(|t| (t, args));
+            let (text, good) = extensions::check::check(&data_dir, &file, tool).await?;
+            write!(out, "{text}")?;
+            if !good {
+                std::process::exit(1);
+            }
+        }
+        Extension::Guide => write!(
+            out,
+            "Extensions go in {}\n\n{}",
+            dir.display(),
+            extensions::GUIDE
+        )?,
+    }
+    Ok(())
 }
 
 #[tokio::main]
@@ -56,18 +128,19 @@ async fn main() -> Result<()> {
         // A read of stdin may still be blocked on its thread.
         std::process::exit(0);
     }
+    let data_dir = cli
+        .data_dir
+        .or_else(hermaion::default_data_dir)
+        .context("set --data-dir: HOME is not set")?;
     let learn = match cli.command {
         Some(Command::Learn { no_browser }) => Some(!no_browser),
+        Some(Command::Extension { action }) => return extension(action, data_dir).await,
         _ => None,
     };
     if learn.is_some() {
         // Before anything is started or written.
         hermaion::lab::check_node("node").await?;
     }
-    let data_dir = cli
-        .data_dir
-        .or_else(hermaion::default_data_dir)
-        .context("set --data-dir: HOME is not set")?;
     let running = Hermaion::start(Config {
         project: cli.project,
         data_dir,

@@ -614,6 +614,11 @@ impl Store {
         self.next_flow.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// The highest id given out so far.
+    pub fn last_flow_id(&self) -> u64 {
+        self.next_flow.load(Ordering::Relaxed).saturating_sub(1)
+    }
+
     pub fn insert_flow(&self, flow: Flow) {
         self.send(Op::Insert(flow));
     }

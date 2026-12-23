@@ -2,6 +2,7 @@
 
 mod active;
 mod events;
+mod extensions;
 mod flows;
 mod guard;
 mod ui;
@@ -93,6 +94,7 @@ pub fn router(app: AppState) -> Router {
         .route("/ca.der", get(ca_der))
         .route("/events", get(events::events))
         .merge(active::routes())
+        .merge(extensions::routes())
         .fallback(|| async { ApiError::not_found("API route") });
     Router::new()
         .nest("/api", api)

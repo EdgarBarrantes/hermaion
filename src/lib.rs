@@ -9,6 +9,7 @@ pub mod ca;
 pub mod codec;
 pub mod events;
 pub mod exchange;
+pub mod extensions;
 pub mod gate;
 pub mod intercept;
 pub mod intruder;
@@ -55,6 +56,7 @@ pub struct Hermaion {
     pub app: Arc<App>,
     proxy: JoinHandle<()>,
     web: JoinHandle<()>,
+    extensions: JoinHandle<()>,
     stop: watch::Sender<bool>,
 }
 
@@ -119,6 +121,8 @@ impl Hermaion {
         if !app.proxy_addr.ip().is_loopback() {
             eprintln!("{}", remote_warning(app.proxy_addr, app.app_addr));
         }
+        // Before anybody can ask for the list.
+        extensions::look(&app).await;
         let router = api::router(app.clone());
         let (stop, stopped) = watch::channel(false);
         let web = listen::AppListener::new(web);
@@ -128,6 +132,7 @@ impl Hermaion {
             web: tokio::spawn(async move {
                 listen::serve(web, router, served).await;
             }),
+            extensions: tokio::spawn(extensions::run(app.clone())),
             stop,
             app,
         })
@@ -137,6 +142,7 @@ impl Hermaion {
     /// out the history.
     pub async fn shutdown(self) {
         self.web.abort();
+        self.extensions.abort();
         let _ = self.stop.send(true);
         self.app.intruder.shutdown();
         if let Some(lab) = self.app.lab.lock().await.take() {
@@ -144,6 +150,7 @@ impl Hermaion {
         }
         self.app.intercept.configure(Some(false), None, None);
         let _ = self.proxy.await;
+        self.app.extensions.shutdown().await;
         let app = self.app.clone();
         let _ = tokio::task::spawn_blocking(move || app.store.close()).await;
     }

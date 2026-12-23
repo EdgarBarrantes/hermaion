@@ -13,6 +13,7 @@
     settings: 'certificate ca mcp match replace rules upstream timeouts theme',
     target: 'scope site map',
     history: 'requests flows traffic',
+    extensions: 'plugin add-on script agent make own tool',
   };
   const commands: Command[] = [
     ...SCREENS.map((s, i) => ({ label: `Go to ${s.label}`, key: `Alt ${i}`, words: WORDS[s.id], run: () => go(s.id) })),
@@ -26,7 +27,7 @@
   ];
 
   const SHORTCUTS: [string, [string, string][]][] = [
-    ['Anywhere', [['Ctrl K', 'Command palette'], ['Alt 0 to 7', 'Switch screen (plain 0 to 7 outside fields, except in History)'], ['Alt I', 'Intercept on or off'], ['?', 'This sheet'], ['Esc', 'Close a menu or dialog']]],
+    ['Anywhere', [['Ctrl K', 'Command palette'], ['Alt 0 to 8', 'Switch screen (plain 0 to 8 outside fields, except in History)'], ['Alt I', 'Intercept on or off'], ['?', 'This sheet'], ['Esc', 'Close a menu or dialog']]],
     ['History', [['↑ ↓ or j k', 'Move'], ['/', 'Search'], ['r / i', 'Send to Repeater / Intruder'], ['c', 'Comment'], ['1 to 6, 0', 'Highlight, remove highlight'], ['u', 'Copy URL'], ['Del', 'Delete'], ['Enter', 'Actions menu'], ['Ctrl or Shift click', 'Mark several']]],
     ['Intercept', [['Ctrl Enter', 'Forward'], ['Alt D', 'Drop']]],
     ['Repeater', [['Ctrl Enter', 'Send'], ['Alt ← →', 'Previous or next send'], ['Alt N / Alt W', 'New tab / close tab']]],

@@ -127,7 +127,7 @@ impl ScopeGate {
     pub fn new(scope: Arc<CompiledScope>, target: &Target) -> Result<ScopeGate, ActionError> {
         if scope.is_empty() {
             return Err(refused(
-                "the scope is empty: add the target to the scope before sending over MCP",
+                "the scope is empty: add the target to the scope before sending",
             ));
         }
         let path_matters = scope

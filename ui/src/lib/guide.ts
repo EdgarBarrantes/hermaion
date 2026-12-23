@@ -1,7 +1,7 @@
 // What each screen is for, said to somebody who has never used a tool like this.
 export type Guide = { what: string; steps: string[]; tip: string };
 
-export const GUIDE: Record<'history' | 'intercept' | 'target' | 'repeater' | 'intruder' | 'decoder' | 'settings', Guide> = {
+export const GUIDE: Record<'history' | 'intercept' | 'target' | 'repeater' | 'intruder' | 'decoder' | 'extensions' | 'settings', Guide> = {
   history: {
     what: 'Everything the browser sent, and what came back.',
     steps: ['Use the site in the browser Hermaion opened. Each request adds a row here.', 'Select a row to read the request and its response.', 'Found something interesting? Send it to Repeater to change it, or to Intruder to try many values.'],
@@ -31,6 +31,11 @@ export const GUIDE: Record<'history' | 'intercept' | 'target' | 'repeater' | 'in
     what: 'Turns encoded text into something readable, and back. It also compares two texts.',
     steps: ['Paste a value, such as a cookie or a token.', 'Add a step: URL, Base64, JWT and so on. Each step reads the result of the one above.', 'Copy the result into Repeater.'],
     tip: 'Three parts separated by dots, starting with eyJ, are a JWT.',
+  },
+  extensions: {
+    what: 'Small programs that teach Hermaion something new. You or your AI assistant can write one.',
+    steps: ['Turn on secret-spotter, then browse the lab: it marks what gives a secret away.', 'Think of something you do by hand all the time, and describe it under Make one.', 'Give the request to your AI assistant, and turn on what it wrote.'],
+    tip: 'For a surprise, turn on upside-down and reload a page.',
   },
   settings: {
     what: 'The certificate, AI assistants, limits, and rules that change traffic for you.',

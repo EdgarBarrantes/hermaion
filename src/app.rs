@@ -10,6 +10,7 @@ use anyhow::{Result, anyhow};
 use crate::budget::Budget;
 use crate::ca::Ca;
 use crate::events::{Event, Events};
+use crate::extensions::Extensions;
 use crate::intercept::Intercept;
 use crate::intruder::Intruder;
 use crate::model::Settings;
@@ -30,6 +31,7 @@ pub struct App {
     pub events: Events,
     pub intercept: Intercept,
     pub intruder: Intruder,
+    pub extensions: Extensions,
     pub body_search: crate::api::BodySearch,
     pub tls: UpstreamTls,
     /// The practice lab, once started.
@@ -65,6 +67,7 @@ impl App {
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default();
         store.set_max_size(settings.max_project());
+        let extensions = Extensions::new(&data_dir, store.kv_get(Extensions::KEY).await?)?;
         Ok(Arc::new(App {
             project,
             data_dir,
@@ -73,6 +76,7 @@ impl App {
             ca,
             intercept: Intercept::new(events.clone()),
             intruder: Intruder::new(store.next_attack),
+            extensions,
             body_search: Default::default(),
             tls: UpstreamTls::new()?,
             lab: Default::default(),

@@ -56,6 +56,9 @@ pub enum Event {
     RulesChanged,
     #[serde(rename = "settings.changed")]
     SettingsChanged,
+    /// Extensions were added, turned on or off, or said something: read the list again.
+    #[serde(rename = "extensions.changed")]
+    ExtensionsChanged,
     /// The project has become full, or is no longer.
     #[serde(rename = "storage.changed")]
     StorageChanged { storage: Storage },

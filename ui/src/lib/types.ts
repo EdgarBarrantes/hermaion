@@ -1,5 +1,5 @@
 // Mirrors docs/ARCHITECTURE.md. Change that file first if a shape has to change.
-export type Source = 'proxy' | 'repeater' | 'intruder' | 'mcp';
+export type Source = 'proxy' | 'repeater' | 'intruder' | 'mcp' | 'extension';
 export type Scheme = 'http' | 'https';
 export type Highlight = 'red' | 'orange' | 'yellow' | 'green' | 'blue' | 'purple';
 
@@ -154,6 +154,19 @@ export type AttackResult = {
   retried?: boolean;
 };
 
+export type Extension = {
+  name: string;
+  file: string;
+  language: 'javascript' | 'python' | 'other';
+  description: string;
+  enabled: boolean;
+  state: 'off' | 'starting' | 'on' | 'failed';
+  error: string | null;
+  hooks: ('flow' | 'request' | 'response')[];
+  tools: { name: string; description: string; input: unknown }[];
+  log: { ts: number; kind: 'log' | 'flag' | 'error' | 'note'; text: string; flow_id: number | null }[];
+};
+
 export type Status = {
   version: string;
   project: string;
@@ -223,7 +236,7 @@ export type ServerEvent =
   | { type: 'intruder.progress'; attack: Attack; result: AttackResult | null }
   /** The fields are not in the contract yet: absent means the event says nothing about the change. */
   | { type: 'scope.changed'; origin?: 'ui' | 'mcp'; previous?: Scope; scope?: Scope }
-  | { type: 'rules.changed' | 'settings.changed' }
+  | { type: 'rules.changed' | 'settings.changed' | 'extensions.changed' }
   | { type: 'storage.changed'; storage: Storage };
 
 export type FlowQuery = {

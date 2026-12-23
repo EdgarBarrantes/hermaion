@@ -202,7 +202,7 @@
     <label class="check" title="Also look inside request and response bodies. Slower."><input type="checkbox" bind:checked={hist.query.search_bodies} onchange={() => changed(0)} />Bodies</label>
     <label class="check" title="Scope is the list of hosts you are testing. Set it under Target."><input type="checkbox" bind:checked={hist.query.scope_only} onchange={() => changed(0)} />In scope only</label>
     <select aria-label="Source" bind:value={hist.query.source} onchange={() => changed(0)}>
-      <option value="">All sources</option><option value="proxy">Proxy</option><option value="repeater">Repeater</option><option value="intruder">Intruder</option><option value="mcp">MCP</option>
+      <option value="">All sources</option><option value="proxy">Proxy</option><option value="repeater">Repeater</option><option value="intruder">Intruder</option><option value="mcp">MCP</option><option value="extension">Extensions</option>
     </select>
     {#if filtering}<button class="btn plain" onclick={clearFilters}>Clear filters</button>{/if}
     <label class="check" title="Leave out what Intruder sent"><input type="checkbox" checked={hist.query.hide_source === 'intruder'} onchange={(e) => { hist.query.hide_source = e.currentTarget.checked ? 'intruder' : ''; changed(0); }} />Hide attack traffic</label>
@@ -266,7 +266,7 @@
                     <span class="num">{size(f.resp_len)}</span>
                     <span class="dim">{f.mime ?? ''}</span>
                     <span class="num dim">{duration(f.duration_ms)}</span>
-                    <span class="dim">{f.in_scope ? 'S ' : ''}{f.edited ? 'E ' : ''}{f.is_websocket ? 'W ' : ''}{f.source === 'proxy' ? '' : f.source === 'mcp' ? 'mcp' : f.source[0].toUpperCase()}</span>
+                    <span class="dim">{f.in_scope ? 'S ' : ''}{f.edited ? 'E ' : ''}{f.is_websocket ? 'W ' : ''}{f.source === 'proxy' ? '' : f.source === 'mcp' ? 'mcp' : f.source === 'extension' ? 'ext' : f.source[0].toUpperCase()}</span>
                     <span class={[{ dim: !f.comment }]} title={f.comment || noteOf(f.error)}>{f.comment || noteOf(f.error) || f.error}</span>
                   </div>
                 {/if}

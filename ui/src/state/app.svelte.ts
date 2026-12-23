@@ -14,6 +14,7 @@ export const SCREENS = [
   { id: 'repeater', label: 'Repeater' },
   { id: 'intruder', label: 'Intruder' },
   { id: 'decoder', label: 'Decoder' },
+  { id: 'extensions', label: 'Extensions' },
   { id: 'settings', label: 'Settings' },
 ] as const;
 export type ScreenId = (typeof SCREENS)[number]['id'];

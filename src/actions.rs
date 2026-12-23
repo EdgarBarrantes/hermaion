@@ -17,11 +17,12 @@ use crate::intruder;
 use crate::model::*;
 use crate::proxy::head;
 
-/// Who asked. Sends asked for over MCP are held to the scope (rule 4).
+/// Who asked. Sends asked for over MCP or by an extension are held to the scope (rule 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
     Ui,
     Mcp,
+    Extension,
 }
 
 #[derive(Debug)]
@@ -124,6 +125,7 @@ pub async fn send(app: &App, req: SendRequest, origin: Origin) -> Result<FlowDet
     }
     let source = match (origin, req.source.as_deref()) {
         (Origin::Mcp, _) => "mcp",
+        (Origin::Extension, _) => "extension",
         (Origin::Ui, None | Some("repeater")) => "repeater",
         (Origin::Ui, Some(other)) => {
             return Err(invalid(format!("source cannot be {other:?} here")));
@@ -132,7 +134,7 @@ pub async fn send(app: &App, req: SendRequest, origin: Origin) -> Result<FlowDet
     let target = gate::check_target(&req.target)?;
     let settings = app.settings();
     // Before the name is looked up: the lookup itself is traffic.
-    if origin == Origin::Mcp {
+    if origin != Origin::Ui {
         ScopeGate::new(app.scope(), &target)?.check(&raw, req.update_content_length)?;
     }
     let checked = match gate::refuse_self(app, &settings, &target).await {

@@ -3,11 +3,18 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createHash } from 'node:crypto';
 import type { Plugin } from 'vite';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { Attack, AttackResult, AttackSetup, Flow, InterceptItem, Message, RepeaterTab, ReplaceRule, Scope, ServerEvent, Settings, SitemapHost, WsMessage } from '../src/lib/types';
+import type { Attack, AttackResult, AttackSetup, Extension, Flow, InterceptItem, Message, RepeaterTab, ReplaceRule, Scope, ServerEvent, Settings, SitemapHost, WsMessage } from '../src/lib/types';
 import { shownHere } from '../src/lib/flowstore.ts';
 import { detailFor, int, makeFlow, message, requestMessage, rnd, wsFrames, type Stored } from './data.ts';
 
+const EXT_DIR = '/home/me/.local/share/hermaion/extensions';
+const OFF = { enabled: false, state: 'off' as const, error: null, hooks: [], tools: [], log: [] };
+
 export function mockBackend(): Plugin {
+  const extensions: Extension[] = [
+    { ...OFF, name: 'broken', file: `${EXT_DIR}/broken.mjs`, language: 'javascript', description: '' },
+    { ...OFF, name: 'secret-spotter', file: `${EXT_DIR}/secret-spotter.mjs`, language: 'javascript', description: 'Marks responses that give away keys.' },
+  ];
   const COUNT = Number(process.env.MOCK_FLOWS ?? 600);
   const flows: Stored[] = [];
   let nextId = 1;
@@ -347,7 +354,7 @@ export function mockBackend(): Plugin {
     return { seq, queued: queue.length, passed, sockets: sockets.size };
   }
 
-  const changed = (type: 'rules.changed' | 'settings.changed') => emit({ type });
+  const changed = (type: 'rules.changed' | 'settings.changed' | 'extensions.changed') => emit({ type });
   /** As asked of the backend: who changed the scope, and what it was before. */
   function setScope(next: Scope, origin: 'ui' | 'mcp') {
     const previous = scope;
@@ -468,6 +475,23 @@ export function mockBackend(): Plugin {
       if (a.attack.state === 'running' || a.attack.state === 'paused') a.attack.state = m[2] === 'pause' ? 'paused' : m[2] === 'resume' ? 'running' : 'stopped';
       emit({ type: 'intruder.progress', attack: a.attack, result: null });
       return a.attack;
+    }
+    if (at === 'GET /extensions') return { dir: EXT_DIR, extensions };
+    if (at === 'POST /extensions') {
+      if (extensions.some((e) => e.name === body.name)) return fail(409, `there is an extension named ${body.name} already`);
+      const file = `${EXT_DIR}/${body.name}.${body.language === 'python' ? 'py' : 'mjs'}`;
+      extensions.push({ ...OFF, name: body.name, file, language: body.language, description: body.idea });
+      changed('extensions.changed');
+      return { file };
+    }
+    if ((m = /^\/extensions\/([\w-]+)$/.exec(path))) {
+      const e = extensions.find((e) => e.name === m![1]);
+      if (!e) return fail(404, 'no such extension');
+      Object.assign(e, OFF, { enabled: body.enabled });
+      if (body.enabled && e.name === 'broken') Object.assign(e, { state: 'failed', error: 'SyntaxError: Unexpected token (line 2 of broken.mjs: let = ;)' });
+      else if (body.enabled) Object.assign(e, { state: 'on', hooks: ['flow'], tools: [{ name: 'list_forms', description: 'List forms.', input: {} }], log: [{ ts: Date.now(), kind: 'note', text: 'Running', flow_id: null }, { ts: Date.now(), kind: 'flag', text: 'password in the response', flow_id: flows[0]?.flow.id ?? 1 }] });
+      changed('extensions.changed');
+      return { dir: EXT_DIR, extensions };
     }
     if (at === 'POST /lab/start') return { http: 9082, https: 9083 };
     if (at === 'POST /browser/launch') return { ok: true, pid: 4242 };

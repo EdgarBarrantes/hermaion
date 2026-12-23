@@ -8,6 +8,7 @@ use std::time::Instant;
 use crate::app::App;
 use crate::budget::Body;
 use crate::codec;
+use crate::extensions::Hook;
 use crate::intercept::{Decision, Kind};
 use crate::model::*;
 use crate::proxy::{head, upstream};
@@ -167,6 +168,7 @@ impl Exchange {
         let rules = self.app.rules();
         rules.has(RuleTarget::RequestBody, self.flow.in_scope)
             || self.holds(Kind::Request, mime_of_request(&self.flow))
+            || self.app.extensions.wants(Hook::Request)
     }
 
     pub fn wants_response_body(&self, response_head: &[u8]) -> bool {
@@ -179,6 +181,7 @@ impl Exchange {
             .rules()
             .has(RuleTarget::ResponseBody, self.flow.in_scope)
             || self.holds(Kind::Response, mime.map(codec::short_mime))
+            || self.app.extensions.wants(Hook::Response)
     }
 
     fn holds(&self, kind: Kind, mime: Option<&str>) -> bool {
@@ -211,7 +214,7 @@ impl Exchange {
         }
     }
 
-    /// Apply request rules and intercept. `body` is `None` when it is being streamed.
+    /// Apply request rules, extensions and intercept, in this order. `body` is `None` when it is being streamed.
     pub async fn request(
         &mut self,
         mut h: Vec<u8>,
@@ -234,6 +237,16 @@ impl Exchange {
             original_body = Some(std::mem::replace(b, new));
             if !head::has_token(&h, "transfer-encoding", "chunked") {
                 h = head::set(&h, "Content-Length", &b.len().to_string());
+            }
+            changed = true;
+        }
+        let extensions = &self.app.extensions;
+        let shown = extensions.change(Hook::Request, &self.flow, &h, body.as_deref());
+        if let Some(new) = shown.await {
+            h = new.head;
+            if let (Some(b), Some(new)) = (&mut body, new.body) {
+                let old = std::mem::replace(b, new);
+                original_body.get_or_insert(old);
             }
             changed = true;
         }
@@ -291,7 +304,7 @@ impl Exchange {
         self.app.store.put_meta(self.flow.id, tls, remote_addr);
     }
 
-    /// Apply response rules and intercept. `body` is `None` when it will be streamed.
+    /// Apply response rules, extensions and intercept, in this order. `body` is `None` when it will be streamed.
     pub async fn response_message(
         &mut self,
         mut h: Vec<u8>,
@@ -344,6 +357,18 @@ impl Exchange {
                 h = head::remove(&h, &["content-encoding", "transfer-encoding"]);
                 h = head::set(&h, "Content-Length", &new.len().to_string());
                 body = Some(new);
+            }
+        }
+        let extensions = &self.app.extensions;
+        let shown = extensions.change(Hook::Response, &self.flow, &h, body.as_deref());
+        if let Some(new) = shown.await {
+            original.get_or_insert_with(|| StoredMessage {
+                body: body.clone().unwrap_or_default(),
+                ..before.clone()
+            });
+            h = new.head;
+            if new.body.is_some() {
+                body = new.body;
             }
         }
         if let Some(b) = &body {
