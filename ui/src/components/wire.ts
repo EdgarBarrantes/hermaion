@@ -427,6 +427,21 @@ function clipboard(bytes: boolean, choice: () => Ending): Extension {
   ];
 }
 
+// Selected text that an input method is writing over: out of sight at once, and out of the
+// message when the composition ends. Until then it keeps the CR and LF around it apart.
+type Span = { from: number; to: number };
+const writeOver = StateEffect.define<Span | null>();
+const writtenOver = StateField.define<Span | null>({
+  create: () => null,
+  update(v, tr) {
+    for (const e of tr.effects) if (e.is(writeOver)) return e.value;
+    if (!v || !tr.docChanged) return v;
+    const [from, to] = [tr.changes.mapPos(v.from, 1), tr.changes.mapPos(v.to, -1)];
+    return from < to ? { from, to } : null;
+  },
+  provide: (f) => Prec.highest(EditorView.decorations.from(f, (v) => (v ? Decoration.set(Decoration.replace({}).range(v.from, v.to)) : Decoration.none))),
+});
+
 /**
  * Chrome can also edit the page by itself: shortcuts that no binding above takes, menus, and
  * input methods. It knows nothing of the hidden CRs, so each such edit is done here instead,
@@ -440,13 +455,26 @@ const nativeEdits = (enterKey: Command): Extension => {
     deleteSoftLineBackward: toRowStart, deleteSoftLineForward: toRowEnd, deleteHardLineBackward: toLineStart, deleteHardLineForward: toLineEnd,
     deleteEntireSoftLine: removeLine, insertParagraph: enterKey, insertLineBreak: enterKey,
   };
-  return Prec.highest(EditorView.domEventHandlers({
+  const start = EditorView.domEventObservers({
     // An input method writes over the selection through the page. Where that holds a marked
     // character, the line is drawn again under it, Chrome commits what it has and starts over:
     // the first keystroke stays. So the selection goes first, and it composes at a cursor.
+    // Between a lone CR and an LF that would make one CRLF of the two, with no place left to
+    // compose in. There the selection is hidden first, and goes when the composition ends.
+    // An observer, because CodeMirror's own deletes a selection of several lines before any handler.
     compositionstart(_, view) {
       const { state } = view;
-      if (!state.readOnly && !state.selection.main.empty) view.dispatch(state.replaceSelection(''), { userEvent: 'input.type.compose' });
+      const { from, to, empty } = state.selection.main;
+      if (state.readOnly || empty) return;
+      if (state.sliceDoc(Math.max(0, from - 1), from) === '\r' && state.sliceDoc(to, to + 1) === '\n') view.dispatch({ selection: { anchor: to }, effects: writeOver.of({ from, to }) });
+      else view.dispatch(state.replaceSelection(''), { userEvent: 'input.type.compose' });
+    },
+  });
+  return Prec.highest([start, EditorView.domEventHandlers({
+    compositionend(_, view) {
+      const over = view.state.field(writtenOver);
+      // The same user event as the text itself, so that one undo takes back both.
+      if (over) view.dispatch({ changes: over, effects: writeOver.of(null), userEvent: 'input.type.compose' });
       return false;
     },
     beforeinput(e, view) {
@@ -462,7 +490,7 @@ const nativeEdits = (enterKey: Command): Extension => {
       } else commands[type]?.(view);
       return true;
     },
-  }));
+  })]);
 };
 
 /**
@@ -516,6 +544,7 @@ export function wire({ bodyOnly, editable, ends = editable, every = false, marks
     stopMarking,
     foundMatch,
     guard,
+    writtenOver,
     // A page that cannot be edited cannot be changed by Chrome either. It can still have the focus.
     editable ? [] : [EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.contentAttributes.of({ tabindex: '0', 'aria-readonly': 'true' })],
     clipboard(ends, choice),

@@ -62,6 +62,22 @@ describe('input method', () => {
   edits('at the end of a line', H + 'b', async () => (await t.clickEnd(1), await t.compose('に'), await sleep(80), await t.compose('にほ'), await sleep(80), await t.text('日本')), H.replace('Host: a', 'Host: a' + utf8('日本')) + 'b');
   edits('beside raw bytes and a lone CR', H + 'k=\xff\r\xfe', async () => (await t.at(4, 3), await t.compose('に'), await sleep(80), await t.text('é')), H + 'k=\xff\xc3\xa9\r\xfe');
   edits('on the blank line', H + 'b', async () => (await t.at(3, 0), await t.compose('に'), await sleep(80), await t.text('k')), H.slice(0, -2) + 'k\r\nb');
+  // Without the selected text, the CR and the LF around it would become one line ending.
+  const over = async (chars: number, len: number) => {
+    await t.at(4, chars);
+    for (let i = 0; i < len; i++) await t.key('Shift+ArrowRight');
+    expect(await t.view(EDITOR)).toMatchObject({ from: H.length + chars, to: H.length + chars + len });
+    await t.compose('に');
+    await sleep(80);
+    await t.compose('にほ');
+    await t.text('日本');
+  };
+  for (const [name, body, chars, len, want] of [
+    ['a raw byte', 'k\r\x85\n', 2, 1, 'k\r日本\n'], ['a letter', 'k\ra\nz', 2, 1, 'k\r日本\nz'], ['after two CRs', 'k\r\ra\n', 3, 1, 'k\r\r日本\n'], ['several lines', 'k\ra\nb\nz', 2, 3, 'k\r日本\nz'],
+  ] as const) {
+    edits(`over a selection between a lone CR and LF: ${name}`, H + body, () => over(chars, len), H + utf8(want));
+    edits(`and one undo brings it back: ${name}`, H + body, async () => (await over(chars, len), await sleep(80), await t.key('Control+z')), H + body);
+  }
   edits('cancelled', H + 'b', async () => (await t.clickEnd(1), await t.compose('に'), await sleep(80), await t.compose(''), await sleep(200), await t.at(4, 0), await t.text('Q')), H + 'Qb');
 });
 
