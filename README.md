@@ -27,7 +27,7 @@
   duplicate headers, conflicting lengths. That is what request smuggling practice needs. HTTP/2
   requests are tidied up before they are sent.
 - **Built to learn on.** It ships with a course on the [OWASP Top 10](#learn-the-owasp-top-10) and
-  a practice lab of 28 vulnerable exercises, each with a flag to capture.
+  a practice lab of 29 vulnerable exercises, each with a flag to capture.
 - **Works with AI assistants.** Claude Code, Codex, Pi, or any MCP client, can read your history
   and send requests, but only inside the scope you set.
 - **Yours to extend.** Say what you want, and your AI assistant [writes the extension](#make-your-own-extensions).
