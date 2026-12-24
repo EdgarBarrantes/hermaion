@@ -19,7 +19,7 @@ async function intruder(raw: string) {
   posted = [];
   const { id } = await api<{ id: number }>('/send', 'POST', { target: { scheme: 'http', host: 'a.lab.local', port: 80 }, raw_b64: b64(raw), update_content_length: false, http2: false });
   await t.goto('/');
-  await t.page.locator(`[data-id="${id}"]`).click();
+  await t.pick(id);
   await t.content('request text').waitFor();
   await t.key('i');
   await t.content(TEMPLATE).waitFor();

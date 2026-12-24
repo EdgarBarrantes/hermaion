@@ -64,13 +64,21 @@ export class Tab {
       last = next;
     }
   }
+  /** Selects a flow in History. Flows that still arrive move the list, so a click can hit the row beside it. */
+  async pick(id: number) {
+    for (let i = 0; i < 20; i++) {
+      await this.page.locator(`[data-id="${id}"]`).click();
+      if (await this.page.locator(`.sel[data-id="${id}"]`).count()) return;
+    }
+    throw new Error(`flow ${id} could not be selected`);
+  }
   /** A captured request, open in History on the given tab of the viewer. */
   async viewer(raw: string, tab: 'raw' | 'pretty' = 'raw') {
     const { id } = await api<{ id: number }>('/send', 'POST', { target: { scheme: 'http', host: 'a.lab.local', port: 80 }, raw_b64: b64(raw), update_content_length: false, http2: false });
     await this.goto('/');
     await this.page.evaluate((t) => localStorage.setItem('hermaion.tab.view', t), tab);
     await this.goto('/');
-    await this.page.locator(`[data-id="${id}"]`).click();
+    await this.pick(id);
     await this.content('request text').waitFor();
   }
 

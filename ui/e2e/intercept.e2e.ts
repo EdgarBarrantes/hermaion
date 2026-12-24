@@ -160,7 +160,7 @@ describe('WebSocket frames', () => {
     const flow = await mock<{ id: number }>('chat');
     await live('/#history');
     await t.page.getByRole('searchbox', { name: 'Search' }).fill('room=lobby');
-    await t.page.locator(`[data-id="${flow.id}"]`).click();
+    await t.pick(flow.id);
     const frames = t.page.locator('[aria-label="Frames"] .tr');
     await frames.first().waitFor();
     await t.page.locator('[aria-label="Frames"] .notice', { hasText: 'Hermaion: recording stopped' }).waitFor();

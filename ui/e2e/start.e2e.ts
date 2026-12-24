@@ -46,7 +46,7 @@ describe('the first visit', () => {
 
   it('ticks a step off when it happened, and the buttons lead on', async () => {
     const { id } = await send('/one');
-    await t.page.locator(`[data-id="${id}"]`).click();
+    await t.pick(id);
     await button(/^Send to Repeater/).click();
     await t.page.getByRole('textbox', { name: 'Target host' }).waitFor();
     await t.page.getByRole('button', { name: /^First steps: 2 of 5/ }).click();

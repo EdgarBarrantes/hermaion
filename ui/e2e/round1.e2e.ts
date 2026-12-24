@@ -146,7 +146,7 @@ describe('bug 8: shortcuts after using the detail pane', () => {
     await api('/repeater/tabs', 'PUT', []);
     const id = await captured('GET /eight HTTP/1.1\r\nHost: a\r\n\r\n');
     await t.goto('/#history');
-    await t.page.locator(`[data-id="${id}"]`).click();
+    await t.pick(id);
     await t.page.getByRole('tab', { name: 'Raw' }).first().click();
     await t.key(key);
     await t.content(editor).waitFor({ timeout: 3000 });
@@ -230,7 +230,7 @@ describe('bug 18: smaller things', () => {
   it('a half typed status filter keeps the list, and a removed flow leaves the detail pane', async () => {
     const id = await captured('GET /gone HTTP/1.1\r\nHost: a\r\n\r\n');
     await t.goto('/#history');
-    await t.page.locator(`[data-id="${id}"]`).click();
+    await t.pick(id);
     await t.content('request text').waitFor();
     const status = t.page.getByRole('textbox', { name: 'Filter status' });
     await status.pressSequentially('4');
@@ -246,7 +246,7 @@ describe('bug 18: smaller things', () => {
   it('the response meta line is shown whole', async () => {
     const id = await captured('GET / HTTP/1.1\r\nHost: a\r\n\r\n', 'a.lab.local', 443, 'https');
     await t.goto('/#history');
-    await t.page.locator(`[data-id="${id}"]`).click();
+    await t.pick(id);
     const meta = t.page.getByTestId('meta');
     await meta.waitFor();
     expect(await meta.textContent()).toContain('certificate not verified');
@@ -296,7 +296,7 @@ describe('bug 5: a large attack is confirmed with its number', () => {
     posted.length = 0;
     const id = await captured(raw);
     await t.goto('/#history');
-    await t.page.locator(`[data-id="${id}"]`).click();
+    await t.pick(id);
     await t.content('request text').waitFor();
     await t.key('i');
     await t.content('Attack template').waitFor();

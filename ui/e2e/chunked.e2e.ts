@@ -58,7 +58,7 @@ describe('sent on from History', () => {
     const detail = await api<object>(`/flows/${id}`);
     await t.page.route(new RegExp(`/api/flows/${id}$`), (r) => json(r, { ...detail, source, request: message }));
     await t.goto('/');
-    await t.page.locator(`[data-id="${id}"]`).click();
+    await t.pick(id);
     await t.key(shortcut);
     await t.content(label).waitFor();
     return (await t.view(label)).doc;
