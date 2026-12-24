@@ -289,6 +289,71 @@ test('negative order', async () => {
   assert.equal((await buy(1, 1)).status, 200);
 });
 
+const redeem = (cookie, code = 'LANTERN10') => post('/coupon', { code }, { cookie });
+const creditOf = async (cookie) => JSON.parse((await request('/api/profile', { headers: { cookie } })).text).credit;
+
+test('coupon race: five requests at once win, 20 runs out of 20', async () => {
+  for (let run = 1; run <= 20; run++) {
+    await post('/__reset', {});
+    const cookie = await alice();
+    const all = await Promise.all(Array.from({ length: 5 }, () => redeem(cookie)));
+    const won = all.filter((r) => r.headers['x-lab-flag']);
+    assert.ok(won.length >= 1, `run ${run}: ${all.map((r) => r.status)}`);
+    for (const res of won) solves('race-coupon', res);
+    assert.ok(won[0].text.includes(FLAG['race-coupon']));
+    // Whoever came first used the coupon as intended.
+    assert.equal(all.filter((r) => r.status === 200).length, won.length + 1, `run ${run}`);
+    assert.equal(await creditOf(cookie), 20 + 10 * (won.length + 1), `run ${run}`);
+  }
+});
+
+test('coupon race: one after another never wins', async () => {
+  assert.equal((await post('/coupon', { code: 'LANTERN10' })).status, 401);
+  for (let run = 1; run <= 20; run++) {
+    await post('/__reset', {});
+    const cookie = await alice();
+    const wrong = await redeem(cookie, 'nope');
+    assert.equal(wrong.status, 400);
+    unsolved(wrong);
+    const again = await alice();
+    const got = [];
+    // A second session is the same account.
+    for (const c of [cookie, cookie, again, cookie]) got.push(await redeem(c));
+    got.forEach(unsolved);
+    assert.deepEqual(got.map((r) => r.status), [200, 409, 409, 409], `run ${run}`);
+    assert.equal(await creditOf(cookie), 30);
+  }
+});
+
+test('coupon race: two accounts at once are two honest uses', async () => {
+  const bob = cookieOf(await post('/api/login', { username: 'bob', password: 'builder' }));
+  const both = await Promise.all([redeem(await alice()), redeem(bob)]);
+  both.forEach(unsolved);
+  assert.deepEqual(both.map((r) => r.status), [200, 200]);
+});
+
+test('a reset puts the coupon back, also while a request is in the gap', async () => {
+  const before = await alice();
+  assert.equal((await redeem(before)).status, 200);
+  assert.equal((await redeem(before)).status, 409);
+  await post('/__reset', {});
+  const cookie = await alice();
+  assert.match((await request('/coupon', { headers: { cookie } })).text, /Your credit: 20</);
+  const late = redeem(cookie);
+  await new Promise((done) => setTimeout(done, 80));
+  await post('/__reset', {});
+  // Sent while the old request still waits: the old one must not count as a first use of the new coupon.
+  const fresh = await alice();
+  const res = await redeem(fresh);
+  const old = await late;
+  assert.equal(old.status, 409);
+  assert.match(old.text, /the lab was reset/);
+  unsolved(old);
+  assert.equal(res.status, 200);
+  unsolved(res);
+  assert.equal(await creditOf(fresh), 30);
+});
+
 test('log forging', async () => {
   const fail = (username) => request('/login', { method: 'POST', body: `username=${username}&password=x`, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
   await alice();

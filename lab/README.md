@@ -64,6 +64,7 @@ solved since the lab started; a reset of the data keeps it.
 | negative-order | `/checkout` | Missing business rule | A06 |
 | log-forging | `/audit/log` | Log injection | A09 |
 | fail-open | `/members/archive?pass=` | Access check that fails open | A10 |
+| race-coupon | `/coupon` | Race condition, a coupon used more than once | A06 |
 
 Solved by the server's judgement, not a browser: the three XSS exercises flag a payload that
 looks executable (a script tag, an event handler, a `javascript:` URL). Check in a browser that

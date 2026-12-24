@@ -56,6 +56,8 @@ const list = [
     'A failed login is written down with the username as typed. What ends a line in a log?', 'GET /audit/log returns the flag once a username holds a line break followed by a line in the log\'s own format'],
   ['fail-open', '/members/archive?pass=1234', 'Access check that fails open', 'Get into the archive without a valid pass',
     'A wrong pass is refused. What about one the check cannot even read?', 'GET /members/archive with a pass that makes the check throw is let in and returns the flag'],
+  ['race-coupon', '/coupon', 'Race condition (check, then act)', 'Use a one-time coupon more than once',
+    'Log in. To record the request without spending the coupon, send a wrong code first. In the Intruder, mark the code and put the right one on five lines: at Concurrency 5 they go out together.', 'POST /coupon with a session, sent several times at once, is accepted more than once; every answer after the first returns the flag'],
 ];
 
 /** The OWASP Top 10:2025 category and the CWE of each exercise, as OWASP maps them. */
@@ -65,7 +67,7 @@ const TOPICS = {
   A03: { 'known-component': 1395 },
   A04: { 'jwt-weak': 326, 'jwt-none': 347, 'reset-token': 340 },
   A05: { 'sqli-login': 89, 'sqli-union': 89, 'xss-reflected': 79, 'xss-stored': 79, 'xss-dom': 79, cmdi: 78 },
-  A06: { 'negative-order': 602 },
+  A06: { 'negative-order': 602, 'race-coupon': 362 },
   // OWASP names enumeration in the text of A07, but lists no CWE for it. 204 is the usual one.
   A07: { 'user-enum': 204, 'brute-force': 307, otp: 307 },
   A08: { 'cookie-role': 565, 'mass-assignment': 915 },

@@ -178,6 +178,7 @@ export const LESSONS = [
       'Steps that can be skipped, repeated or done in another order.',
       'Amounts, prices and counts that arrive from the visitor.',
       'Anything that would be a problem if done ten thousand times.',
+      'Something allowed only once: a coupon, a vote, a withdrawal. What if two requests arrive at the same moment?',
     ],
     walk: {
       exercise: 'negative-order',
@@ -191,13 +192,14 @@ export const LESSONS = [
       why: 'The server checks that the quantity is a whole number and not too large, and -5 is both. The rule that an order must cost something was never written down.',
     },
     fix: {
-      text: 'Write the rules of the business down and enforce them on the server. While designing, ask for each step: what if this is negative, repeated, skipped, or sent twice at once? Then turn the answers into tests.',
-      bad: 'if (!Number.isInteger(quantity)) return badRequest();',
-      good: 'if (!Number.isInteger(quantity) || quantity < 1 || quantity > product.maxPerOrder) {\n  return badRequest();\n}',
+      text: 'Write the rules of the business down and enforce them on the server. While designing, ask for each step: what if this is negative, repeated, skipped, or sent twice at once? Then turn the answers into tests. For something allowed once, check and mark it in a single step, so that no other request fits in between.',
+      bad: 'if (!Number.isInteger(quantity)) return badRequest();\n\nif (await isUsed(coupon)) return refuse();\nawait addCredit(user);\nawait markUsed(coupon);',
+      good: 'if (!Number.isInteger(quantity) || quantity < 1 || quantity > product.maxPerOrder) {\n  return badRequest();\n}\n\n// One statement: the database lets only one request change the row.\nconst { changes } = await db.run(\n  \'UPDATE coupons SET used = 1 WHERE id = ? AND used = 0\', coupon.id);\nif (changes === 0) return refuse();\nawait addCredit(user);',
     },
     quiz: [
       ['What is the difference between this and a bug?', 'A bug is code that differs from the design. Here the code matches it, so fixing the code without changing the design leaves the next feature with the same problem.'],
       ['A voucher works once per account. What would you try?', 'Creating many accounts, using it in two requests at the same moment, and cancelling the order to see whether the voucher comes back.'],
+      ['The server checks that a coupon is unused, adds the credit, then marks it used. Each step is right. Why can it be used twice?', 'All requests that arrive before the mark is written see an unused coupon. This is a race condition. Sent one after another, the second is refused, so a normal test never shows it.'],
     ],
   },
   {

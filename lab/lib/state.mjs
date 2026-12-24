@@ -41,6 +41,7 @@ export function reset() {
   state.comments = [{ author: 'bob', text: 'The lantern is lovely.' }];
   state.mail = [];
   state.audit = [];
+  state.couponUses = new Map(); // user id to count, so never more entries than there are users
   state.resetTokens = new Map();
   state.nextToken = randomInt(100000, 900000);
 }

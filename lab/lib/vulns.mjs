@@ -186,6 +186,26 @@ function checkout(ctx, _m, fields) {
   json(ctx, 200, { ok: true, product: product.name, quantity, total, credit, flag: quantity < 0 ? solved(ctx, 'negative-order') : undefined });
 }
 
+// race-coupon: the check and the update are both right. Between them is a gap in which other requests pass the same check.
+const COUPON = { code: 'LANTERN10', credit: 10 };
+const COUPON_GAP_MS = 250; // Stands in for a slow payment service. Wide enough to win every time.
+
+async function redeem(ctx, _m, fields) {
+  const user = needUser(ctx);
+  if (!user) return;
+  if (String(fields(ctx).code ?? '').trim() !== COUPON.code) return json(ctx, 400, { error: 'no such coupon' });
+  const { couponUses } = state;
+  if (couponUses.has(user.id)) return json(ctx, 409, { error: 'you have already used this coupon' });
+  await new Promise((done) => setTimeout(done, COUPON_GAP_MS));
+  // Not part of the flaw: a request from before a reset must not spend the new coupon.
+  if (state.couponUses !== couponUses) return json(ctx, 409, { error: 'the lab was reset, log in again' });
+  const uses = (couponUses.get(user.id) ?? 0) + 1;
+  couponUses.set(user.id, uses);
+  state.db.prepare('UPDATE users SET credit = credit + ? WHERE id = ?').run(COUPON.credit, user.id);
+  const { credit } = state.db.prepare('SELECT credit FROM users WHERE id = ?').get(user.id);
+  json(ctx, 200, { ok: true, added: COUPON.credit, credit, times_used: uses, flag: uses > 1 ? solved(ctx, 'race-coupon') : undefined });
+}
+
 const PASSES = new Set([4021n, 7730n, 9154n]);
 
 export const vulnRoutes = [
@@ -202,6 +222,16 @@ export const vulnRoutes = [
 <input name="quantity" type="number" min="1" value="1"></p><button>Buy</button></form>`);
   }],
   ['POST', '/checkout', checkout],
+
+  ['GET', '/coupon', (ctx) => {
+    const user = sessionUser(ctx);
+    if (!user) return redirect(ctx, '/login');
+    const used = state.couponUses.has(user.id);
+    page(ctx, 'Coupon', `<p>Your credit: ${esc(user.credit)}</p>
+<p>A gift for every customer: the code <code>${COUPON.code}</code> adds ${COUPON.credit} to your credit. It works once per account.</p>
+${used ? '<p>You have used your coupon. To practise again, put all lab data back and log in again:</p><form method="post" action="/__reset"><button>Reset the lab</button></form>' : ''}${form('/coupon', ['code'], 'Use coupon')}`);
+  }],
+  ['POST', '/coupon', redeem],
 
   // log-forging
   ['GET', '/audit/log', (ctx) => {
@@ -235,7 +265,7 @@ export const vulnRoutes = [
     const user = sessionUser(ctx);
     if (!user) return redirect(ctx, '/login');
     page(ctx, 'Account', `<p>Signed in as ${esc(user.username)} (${esc(user.role)}). Email: ${esc(user.email)}</p>
-<ul><li><a href="/account/email">Change email</a></li><li><a href="/api/orders/${user.id + 1000}">My order</a></li><li><a href="/api/profile">My profile (JSON)</a></li><li><a href="/members/lounge">Members lounge</a></li><li><a href="/checkout">Checkout</a></li><li><a href="/mail/inbox">Inbox</a></li></ul>
+<ul><li><a href="/account/email">Change email</a></li><li><a href="/api/orders/${user.id + 1000}">My order</a></li><li><a href="/api/profile">My profile (JSON)</a></li><li><a href="/members/lounge">Members lounge</a></li><li><a href="/checkout">Checkout</a></li><li><a href="/coupon">Coupon</a></li><li><a href="/mail/inbox">Inbox</a></li></ul>
 ${user.role === 'admin' ? '<p><a href="/admin/users">Admin: users</a></p>' : '<!-- admin menu: /admin/users -->'}`);
   }],
 
